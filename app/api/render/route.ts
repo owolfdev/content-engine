@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
+import { copyFileSync, lstatSync, linkSync, mkdirSync, unlinkSync } from "node:fs";
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { connection } from "next/server";
+import { clipFile } from "@/lib/library";
 import type { Plan } from "@/lib/plan";
 import { saveMaster } from "@/lib/sources/pexels";
 import { videoFileName } from "@/lib/style";
@@ -90,6 +92,24 @@ function noteProgress(line: string) {
 
 function allowedFile(file: string) {
   return (file.startsWith("/library/") || file.startsWith("/brand/")) && !file.includes("..");
+}
+
+function placeLocalMaster(id: string, source: string) {
+  const dest = path.join(process.cwd(), "public", "library", "pexels", `${id}.mp4`);
+  mkdirSync(path.dirname(dest), { recursive: true });
+  try {
+    if (lstatSync(dest).isSymbolicLink()) unlinkSync(dest);
+    else return;
+  } catch {
+    // The master is not in the public folder yet.
+  }
+  try {
+    linkSync(source, dest);
+  } catch (error) {
+    const code = typeof error === "object" && error && "code" in error ? String(error.code) : "";
+    if (code !== "EXDEV") throw error;
+    copyFileSync(source, dest);
+  }
 }
 
 function renderOnThisComputer(plan: Plan, output: string) {
@@ -182,6 +202,11 @@ export async function POST(request: Request) {
     const remote = plan.clips.filter((clip) => /^\d+$/.test(clip.id));
     for (const [index, clip] of remote.entries()) {
       snapshot = { progress: 0.02 + (index / Math.max(1, remote.length)) * 0.06, label: "Fetching the clips", remaining: "", frames: "" };
+      const local = clipFile(clip.id);
+      if (local) {
+        placeLocalMaster(clip.id, local.file);
+        continue;
+      }
       await saveMaster(clip.id);
     }
     snapshot = { progress: 0.02, label: "Starting", remaining: "", frames: "" };

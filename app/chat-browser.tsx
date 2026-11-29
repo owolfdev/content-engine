@@ -54,15 +54,21 @@ export function ChatBrowserView({
   onPage: (query: string, page: number, perPage: number, clips: ChatClip[], total: number) => void;
   hasVideo?: boolean;
   videoIds?: string[];
-  onAdd?: (clips: SelectedClip[]) => string;
+  onAdd?: (clips: SelectedClip[]) => string | Promise<string>;
 }) {
   const page = message.page ?? 1;
   const perPage = message.perPage ?? 12;
-  const pages = Math.max(1, Math.ceil(message.total / perPage));
+  const held = message.held === true;
+  const [localPage, setLocalPage] = useState(1);
+  const [localPerPage, setLocalPerPage] = useState(perPage);
   const [phrase, setPhrase] = useState(message.query);
   const [size, setSize] = useState(String(perPage));
   const [sort, setSort] = useState<GallerySort>("search");
-  const clips = sortedClips(message.clips, sort);
+  const ordered = sortedClips(message.clips, sort);
+  const pageNow = held ? localPage : page;
+  const sizeNow = held ? localPerPage : perPage;
+  const pages = Math.max(1, Math.ceil((held ? ordered.length : message.total) / sizeNow));
+  const clips = held ? ordered.slice((pageNow - 1) * sizeNow, pageNow * sizeNow) : ordered;
   const [playingKey, setPlayingKey] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -70,8 +76,13 @@ export function ChatBrowserView({
   const request = useRef(0);
 
   useEffect(() => {
-    setSize(String(perPage));
-  }, [perPage]);
+    setSize(String(held ? localPerPage : perPage));
+  }, [perPage, held, localPerPage]);
+
+  useEffect(() => {
+    setLocalPage(1);
+    setLocalPerPage(perPage);
+  }, [message.query, message.clips, perPage]);
 
   useEffect(() => {
     return () => {
@@ -116,6 +127,7 @@ export function ChatBrowserView({
   }
 
   function scheduleSearch(value: string) {
+    if (held) return;
     if (searchTimer.current) clearTimeout(searchTimer.current);
     const next = value.trim();
     if (!next || next === message.query) return;
@@ -127,6 +139,11 @@ export function ChatBrowserView({
   function applySize() {
     const next = Math.min(80, Math.max(4, Math.round(Number(size)) || perPage));
     setSize(String(next));
+    if (held) {
+      setLocalPerPage(next);
+      setLocalPage(1);
+      return;
+    }
     if (next !== perPage) void load(1, next);
   }
 
@@ -187,19 +204,19 @@ export function ChatBrowserView({
         <button
           type="button"
           className="rounded border border-zinc-300 px-2 py-1 disabled:opacity-40"
-          disabled={loading || page <= 1}
-          onClick={() => void load(page - 1, perPage)}
+          disabled={loading || pageNow <= 1}
+          onClick={() => (held ? setLocalPage((current) => Math.max(1, current - 1)) : void load(page - 1, perPage))}
         >
           Previous
         </button>
         <span>
-          Page {page} of {pages.toLocaleString()}
+          Page {pageNow} of {pages.toLocaleString()}
         </span>
         <button
           type="button"
           className="rounded border border-zinc-300 px-2 py-1 disabled:opacity-40"
-          disabled={loading || page >= pages}
-          onClick={() => void load(page + 1, perPage)}
+          disabled={loading || pageNow >= pages}
+          onClick={() => (held ? setLocalPage((current) => Math.min(pages, current + 1)) : void load(page + 1, perPage))}
         >
           Next
         </button>
@@ -231,7 +248,15 @@ export function ChatBrowserView({
               <button
                 type="button"
                 className="rounded border border-zinc-300 px-2 py-1 text-sm"
-                onClick={() => setNote(onAdd?.(selectedClips) ?? "Make a video first.")}
+                onClick={() => {
+                  const result = onAdd?.(selectedClips);
+                  if (!result) {
+                    setNote("Make a video first.");
+                    return;
+                  }
+                  if (typeof result === "string") setNote(result);
+                  else void result.then(setNote);
+                }}
               >
                 Add to video
               </button>
@@ -321,15 +346,17 @@ function ClipTile({
     <li className={`overflow-hidden rounded border ${selected ? "border-zinc-900 ring-2 ring-zinc-900" : "border-zinc-200"}`}>
       <div ref={frameRef} className={full ? "relative flex h-full w-full items-center justify-center bg-black" : "relative"}>
         <button type="button" aria-pressed={selected} onClick={onToggle} className="block w-full">
-          <video
-            ref={videoRef}
-            src={clip.link}
-            poster={clip.image}
-            preload="none"
-            playsInline
-            onEnded={onStop}
-            className={playing ? (full ? "max-h-full max-w-full" : "aspect-video w-full object-cover") : "hidden"}
-          />
+          {clip.link ? (
+            <video
+              ref={videoRef}
+              src={clip.link}
+              poster={clip.image || undefined}
+              preload="none"
+              playsInline
+              onEnded={onStop}
+              className={playing ? (full ? "max-h-full max-w-full" : "aspect-video w-full object-cover") : "hidden"}
+            />
+          ) : null}
           {playing ? null : clip.image ? (
             <img src={clip.image} alt="" className="aspect-video w-full object-cover" />
           ) : (

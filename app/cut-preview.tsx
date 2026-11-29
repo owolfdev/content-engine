@@ -231,7 +231,10 @@ function InstantCut({
   const ids = clips.map((item) => item.id).join(",");
 
   useEffect(() => {
-    const idList = ids.split(",").filter((id) => /^\d+$/.test(id));
+    const idList = clips
+      .filter((item) => !(item.stream ?? "").startsWith("/api/library"))
+      .map((item) => item.id)
+      .filter((id) => /^\d+$/.test(id));
     if (!idList.length) return;
     let active = true;
     fetch("/api/preview", {

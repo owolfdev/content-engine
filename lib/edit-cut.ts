@@ -1,6 +1,18 @@
 import { selectionLimit } from "@/lib/chat-cut";
-import type { SelectedClip } from "@/lib/chat";
-import type { Plan, PlanClip } from "@/lib/plan";
+import type { Plan, PlanClip, PlanRole } from "@/lib/plan";
+
+type CutRange = {
+  id: string;
+  maker: string;
+  page: string;
+  duration: number;
+  start: number;
+  end: number;
+  role: "wide" | "detail" | "action";
+  viewpoint: "ground" | "aerial";
+  scenes: string[];
+  actions: string[];
+};
 
 export const minShot = 0.1;
 
@@ -84,30 +96,30 @@ function typicalLength(plan: Plan) {
   return lengths[Math.floor((lengths.length - 1) / 2)];
 }
 
-export function addShots(plan: Plan, clips: SelectedClip[]): { plan: Plan; added: number } | { error: string } {
+export function appendRanges(plan: Plan, ranges: CutRange[]): { plan: Plan; added: number } | { error: string } {
   const room = selectionLimit - plan.clips.length;
   if (room <= 0) return { error: "The video already has 60 clips." };
-  const fresh = clips.filter((clip) => clip.id && !plan.clips.some((shot) => shot.id === clip.id)).slice(0, room);
+  const fresh = ranges.filter((range) => range.id && !plan.clips.some((shot) => shot.id === range.id)).slice(0, room);
   if (!fresh.length) return { error: "Those clips are already in the video." };
   const usual = typicalLength(plan);
-  const shots: PlanClip[] = fresh.map((clip) => {
-    const source = Math.max(minShot, Number(clip.duration) || usual);
-    const span = roundTime(Math.min(source, Math.max(minShot, usual)));
+  const shots: PlanClip[] = fresh.map((range) => {
+    const available = Math.max(minShot, range.end - range.start);
+    const span = roundTime(Math.min(available, Math.max(minShot, usual)));
+    const role: PlanRole = range.role === "detail" || range.role === "action" ? range.role : "wide";
     return {
-      id: clip.id,
-      title: clip.author?.trim() || "Clip",
-      file: `/library/pexels/${clip.id}.mp4`,
-      tags: [],
-      role: "wide",
-      viewpoint: "ground",
-      start: 0,
-      end: span,
-      author: clip.author,
-      sourcePage: clip.sourcePage,
+      id: range.id,
+      title: range.maker.trim() || "Clip",
+      file: `/library/pexels/${range.id}.mp4`,
+      tags: [...range.scenes, ...range.actions],
+      role,
+      viewpoint: range.viewpoint === "aerial" ? "aerial" : "ground",
+      start: range.start,
+      end: range.start + span,
+      author: range.maker,
+      sourcePage: range.page.startsWith("https://") ? range.page : undefined,
       license: "Pexels License",
-      stream: clip.link,
-      sourceDuration: source,
-      image: clip.image,
+      stream: `/api/library?id=${range.id}`,
+      sourceDuration: Math.max(range.duration, range.start + span),
     };
   });
   return { plan: settle({ ...plan, clips: [...plan.clips, ...shots] }), added: shots.length };

@@ -1,10 +1,13 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { ChatClip, SelectedClip } from "@/lib/chat";
-import { cutFromSelection, maxCutSeconds, selectionLimit } from "@/lib/chat-cut";
-import { addShots, moveShot, removeShot, shotLength, trimShot, type TrimEdge, type TrimMode } from "@/lib/edit-cut";
+import { cutFromRanges, maxCutSeconds, selectionLimit } from "@/lib/chat-cut";
+import { appendRanges, moveShot, removeShot, shotLength, trimShot, type TrimEdge, type TrimMode } from "@/lib/edit-cut";
 import type { Plan } from "@/lib/plan";
-import { browsePexels, countPexels } from "@/lib/sources/pexels";
+import { chooseLibraryRanges, filesForClip, ingestIncoming, rangesForIds, replaceIncoming, searchLibrary } from "@/lib/library";
+import { lookFor } from "@/lib/note-pass";
+import { blockedSelection, selectionNote } from "@/lib/selection-note";
+import { searchPexelsAll } from "@/lib/sources/pexels";
 
 export type CommandContext = {
   selection: SelectedClip[];
@@ -20,6 +23,7 @@ export type Gallery = {
   total: number;
   clips: ChatClip[];
   perPage?: number;
+  held?: boolean;
 };
 
 export type CommandEffect = {
@@ -36,7 +40,7 @@ export type CommandEffect = {
 
 type CommandArgs = Record<string, string | number>;
 
-const commandNames = ["count_videos", "show_videos", "make_video", "make_cut", "edit_cut", "project_settings", "clear_history", "commands"] as const;
+const commandNames = ["count_videos", "show_videos", "search_pexels", "ingest", "analyze", "make_video", "make_cut", "edit_cut", "project_settings", "clear_history", "commands"] as const;
 
 type CommandName = (typeof commandNames)[number];
 
@@ -45,7 +49,7 @@ export const tools = [
     type: "function",
     function: {
       name: "count_videos",
-      description: "Count videos for a subject. Pass only the subject, never the guest's sentence.",
+      description: "Count videos already in the library for a subject. This does not search outside the library. Pass only the subject, never the guest's sentence.",
       parameters: {
         type: "object",
         additionalProperties: false,
@@ -60,7 +64,7 @@ export const tools = [
     type: "function",
     function: {
       name: "show_videos",
-      description: "Open the gallery for a subject. Do not use this when the guest wants a video made from clips they already selected.",
+      description: "Open the library gallery for a subject. This does not search outside the library. Do not use this when the guest wants a video made from clips they already selected, and do not use this when they explicitly ask to search Pexels.",
       parameters: {
         type: "object",
         additionalProperties: false,
@@ -74,15 +78,67 @@ export const tools = [
   {
     type: "function",
     function: {
-      name: "make_video",
-      description: "Search a subject and preview four clips chosen from several pages when the guest asks for a video about that subject, such as \"make me a video about children on the beach\" or \"make me a 30 second clip about children on the beach\". Call this even when other clips are already selected. Also call this when they want only one maker's footage, or when they say they cannot see the video they just asked for about a subject. Do not use this when they want a video from the clips already selected and name no subject. The app writes the guest reply.",
+      name: "search_pexels",
+      description: "Search outside the library. Use this only when the guest explicitly asks to search Pexels. query is the subject. Pass maker only when they name one. Results are not in the library until ingest runs. The app writes the reply.",
       parameters: {
         type: "object",
         additionalProperties: false,
         properties: {
-          query: { type: "string", description: "Subject only, a few words, such as children on the beach. Never the guest's whole sentence. When they only name a maker, pass the subject already on screen." },
+          query: { type: "string", description: "Subject only, a few words, such as children on the beach." },
+          maker: { type: "string", description: "Maker name when they ask for one person's footage, such as Kindel Media. Omit it otherwise." },
+        },
+        required: ["query"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "ingest",
+      description: "Add videos from the latest outside search to the library. scope is all for every result, or selected for the clips the guest picked. Do not use this to search. If it is unclear whether they mean all results or the selection, ask instead of calling this. The app writes the reply.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          scope: { type: "string", enum: ["all", "selected"], description: "all adds every result from the latest search. selected adds only the picked clips." },
+          maker: { type: "string", description: "Only add this maker, when the guest names one on the ingest request, such as Kindel Media. Omit it otherwise." },
+          shape: { type: "string", enum: ["16:9", "1:1", "9:16"], description: "Only add this frame, when the guest names a format such as 16:9. Omit it otherwise." },
+        },
+        required: ["scope"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "analyze",
+      description: "Look through videos already listed for one element that is not in the records yet, such as birds. Call this only after the guest agrees to the look. query is only that element. scope is all for the videos listed, or selected for the clips they picked. The app writes the reply.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          query: { type: "string", description: "The element to look for, such as birds. Not a sentence." },
+          scope: { type: "string", enum: ["all", "selected"], description: "all looks through the videos listed. selected looks through the picked clips." },
+        },
+        required: ["query", "scope"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "make_video",
+      description: "Make a preview from videos already in the library when the guest asks for a video about a subject, or from the collection already on screen. The choice uses the stored scene, action, camera, and timed range. This does not search Pexels. Call this even when other clips are already selected. Also call this when they want only one maker's footage, or when they say they cannot see the video they just asked for about a subject. Do not use this when they want a video from the clips already selected and name no subject. The app writes the guest reply.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          query: { type: "string", description: "The subject they named, including its detail, such as blonde little girl on the beach. Do not shorten it and do not replace it with a broader subject. Never the guest's whole sentence. When they only name a maker, or they mean the collection on screen, pass the subject already on screen." },
           seconds: { type: "number", description: "Length of the whole video in seconds when they named one, including a word such as ten or thirty. Omit it when they did not name a length." },
           shot: { type: "number", description: "Maximum length of each shot in seconds, only when they set one, such as 2 for \"each shot should be only 2 seconds maximum\". This is not the length of the whole video. Omit it otherwise." },
+          count: { type: "number", description: "How many videos to use, only when they name a number of videos or clips, such as 10 for \"ten videos\". Omit it when they did not." },
+          random: { type: "boolean", description: "True only when they ask for a random choice." },
+          collection: { type: "boolean", description: "True when they mean the videos already listed, such as \"this collection\" or \"these results\". False when they name a subject to find in the library." },
           maker: { type: "string", description: "The maker's name, only when the guest wants the video limited to that person's footage. Omit it otherwise." },
         },
         required: ["query"],
@@ -93,7 +149,7 @@ export const tools = [
     type: "function",
     function: {
       name: "make_cut",
-      description: "Make a preview from the clips already selected, and only when the guest names no new subject. Do not use this when they say \"about\" a subject, such as children on the beach, even if clips are selected or they say they cannot see a video. Call make_video for that. Do not use this to keep only one maker. The app writes the guest reply, so do not describe the preview yourself.",
+      description: "Make a preview from the clips already selected, and only when the guest names no new subject. Only clips already in the library can be used. Do not use this when they say \"about\" a subject, such as children on the beach, even if clips are selected or they say they cannot see a video. Call make_video for that. Do not use this to keep only one maker. The app writes the guest reply, so do not describe the preview yourself.",
       parameters: {
         type: "object",
         additionalProperties: false,
@@ -164,10 +220,24 @@ function namedValue(rest: string, key: string) {
   return match ? (match[1] ?? match[2] ?? "") : null;
 }
 
+function contentWords(value: string) {
+  return value.toLocaleLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length > 1 && !/^(?:a|an|the|of|on|in|at|for|and|with|about|to)$/.test(word));
+}
+
+function sameSubject(typed: string, named: string) {
+  const given = contentWords(typed);
+  return contentWords(named).every((word) => given.some((item) => item === word || (word.length > 4 && word.endsWith("e") && item === word.slice(0, -1)) || (item.length > 4 && item.endsWith("e") && word === item.slice(0, -1))));
+}
+
 function subjectQuery(value: string) {
-  const query = value.trim().replace(/\s+/g, " ");
-  const words = query.split(" ").filter(Boolean);
-  if (!query || words.length > 5) return "";
+  const query = value
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/\b(?:in|from|using)\s+(?:this|that|the)\s+(?:set|collection|search|results)\b.*$/i, "")
+    .replace(/^(?:(?:a|an|the)\s+)+/i, "")
+    .trim();
+  const words = query.split(" ").filter((word) => word && !/^(?:a|an|the|of|on|in|at|for|and|with|about|to)$/i.test(word));
+  if (!query || words.length > 6) return "";
   if (/^(yes|yeah|yep|ok|okay|sure|please)$/i.test(query)) return "";
   if (/\b(make|made|assemble|selected|selection|second|seconds|minute|render|download|cut|wait|wanted|above)\b/i.test(query)) return "";
   if (!/^[a-z0-9][a-z0-9 '&-]*$/i.test(query)) return "";
@@ -185,6 +255,9 @@ export function parseDirect(text: string): { error: string } | { name: CommandNa
   }
   if (name === "edit_cut") return parseEdit(rest);
   if (name === "make_video") return parseMakeVideo(rest);
+  if (name === "search_pexels") return parseSearch(rest);
+  if (name === "ingest") return parseIngest(rest);
+  if (name === "analyze") return parseAnalyze(rest);
   if (name === "count_videos" || name === "show_videos") {
     const query = (namedValue(rest, "query") ?? rest).trim().replace(/\s+/g, " ").slice(0, 80);
     return query ? { name, args: { query } } : { error: `${name} needs a subject. For example: ${name} wolves` };
@@ -222,11 +295,11 @@ export async function runCommand(name: string, args: CommandArgs, context: Comma
         replace: false,
       };
     }
+    const found = searchLibrary(query);
     if (name === "count_videos") {
-      const total = await countPexels(query);
       return {
-        forModel: { query, total },
-        reply: `There are ${total.toLocaleString("en-US")} videos about ${query}. Would you like to see them?`,
+        forModel: { query, total: found.length, library: true },
+        reply: found.length ? `There are ${found.length} videos about ${query}. Would you like to see them?` : `There are no videos about ${query}.`,
         browser: null,
         preview: null,
         settings: false,
@@ -235,11 +308,10 @@ export async function runCommand(name: string, args: CommandArgs, context: Comma
         replace: false,
       };
     }
-    const found = await browsePexels(query);
     return {
-      forModel: { query, total: found.total, showing: found.clips.length },
-      reply: `Here are some ${query} videos. Select the clips you want to use.`,
-      browser: { query, total: found.total, clips: found.clips },
+      forModel: { query, total: found.length, showing: found.length, library: true },
+      reply: found.length ? `Here are ${found.length} videos about ${query}.` : `There are no videos about ${query}.`,
+      browser: found.length ? { query, total: found.length, clips: libraryClips(found), perPage: 12, held: true } : null,
       preview: null,
       settings: false,
       clear: false,
@@ -247,6 +319,9 @@ export async function runCommand(name: string, args: CommandArgs, context: Comma
       replace: false,
     };
   }
+  if (name === "search_pexels") return searchOutside(args, source);
+  if (name === "ingest") return ingestVideos(args, context);
+  if (name === "analyze") return analyzeVideos(args, source, context);
   if (name === "make_video") return makeVideo(args, source, context);
   if (name === "make_cut") {
     if (source === "model") {
@@ -279,12 +354,18 @@ export async function runCommand(name: string, args: CommandArgs, context: Comma
     }
     const seconds = Math.min(maxCutSeconds, Math.round(asked * 100) / 100);
     const title = typeof args.title === "string" ? args.title : "";
-    const preview = await cutFromSelection(context.selection, seconds, title, context.latestQuery);
+    const found = rangesForIds(context.selection.map((clip) => clip.id).slice(0, selectionLimit));
+    if (!found.ranges.length) {
+      const reply = blockedSelection(found);
+      return { forModel: { made: false, error: reply, missing: found.missing, unanalyzed: found.unanalyzed }, reply, browser: null, preview: null, settings: false, clear: false, editing: false, replace: false };
+    }
+    const preview = await cutFromRanges(found.ranges, seconds, title || context.latestQuery);
     const length = Number.isInteger(preview.duration) ? String(preview.duration) : preview.duration.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
     const trimmed = context.selection.length > selectionLimit ? ` The first ${selectionLimit} selected clips are in it.` : "";
+    const skipped = selectionNote(found);
     const capped = asked > maxCutSeconds ? " Ten minutes is the longest video, so this one is ten minutes." : "";
-    const reply = `Here is a ${length} second video from the selected clips.${trimmed}${capped}`;
-    return { forModel: { made: true, seconds: preview.duration, clips: preview.clips.length, title: preview.title }, reply, browser: null, preview, settings: false, clear: false, editing: false, replace: false };
+    const reply = `Here is a ${length} second video from the selected clips.${trimmed}${skipped ? ` ${skipped}` : ""}${capped}`;
+    return { forModel: { made: true, seconds: preview.duration, clips: preview.clips.length, title: preview.title, missing: found.missing, unanalyzed: found.unanalyzed }, reply, browser: null, preview, settings: false, clear: false, editing: false, replace: false };
   }
   if (name === "edit_cut") return editCut(args, context);
   return { forModel: { error: "That action is not available." }, reply: "That action is not available.", browser: null, preview: null, settings: false, clear: false, editing: false, replace: false };
@@ -292,8 +373,6 @@ export async function runCommand(name: string, args: CommandArgs, context: Comma
 
 const firstCutClips = 4;
 const defaultCutSeconds = 15;
-const searchPages = 4;
-const searchPageSize = 12;
 
 const numberWords: Record<string, number> = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
@@ -316,6 +395,19 @@ function statedSeconds(text: string) {
     return value;
   }
   return null;
+}
+
+function statedCount(text: string) {
+  const match = text.match(new RegExp(`\\b${amountPattern}\\s+(?:random\\s+)?(?:different\\s+)?(?:videos?|clips?)\\b`, "i"));
+  return match ? amount(match[1] ?? "") : null;
+}
+
+function askedRandom(text: string) {
+  return /\brandom\b/i.test(text);
+}
+
+function askedCollection(text: string) {
+  return /\b(?:this|that)\s+collection\b|\bthese\s+(?:results|videos|clips)\b|\bthis\s+(?:set|search)\b/i.test(text);
 }
 
 function statedShot(text: string) {
@@ -378,13 +470,6 @@ function clipsByMaker(clips: SelectedClip[], maker: string) {
   return exact.length ? exact : matches;
 }
 
-function makerLabel(clips: SelectedClip[]) {
-  const names = [...new Set(clips.map((clip) => clip.author?.trim()).filter((name): name is string => Boolean(name)))];
-  if (names.length === 0) return "that maker";
-  if (names.length === 1) return names[0];
-  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-}
-
 function lengthLabel(seconds: number) {
   return Number.isInteger(seconds) ? String(seconds) : seconds.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
 }
@@ -394,24 +479,41 @@ function shotsNeeded(total: number, shot: number | null) {
   return Math.min(selectionLimit, Math.max(1, Math.ceil(total / shot)));
 }
 
-function chooseClips<T extends { duration: number }>(clips: T[], count: number, shot: number | null) {
-  if (!shot) return pickRandom(clips, Math.min(count, clips.length));
-  const long = clips.filter((clip) => clip.duration >= shot - 0.05);
-  const short = clips.filter((clip) => clip.duration < shot - 0.05);
-  const chosen = pickRandom(long, count);
-  if (chosen.length < count) chosen.push(...pickRandom(short, count - chosen.length));
-  return chosen;
+function parseSearch(rest: string): { error: string } | { name: "search_pexels"; args: CommandArgs } {
+  const maker = namedValue(rest, "maker") ?? "";
+  const query = rest.replace(/(?:^|\s)maker=(?:"[^"]*"|\S+)/i, "").trim().replace(/\s+/g, " ");
+  if (!query) return { error: "search_pexels needs a subject. For example: search_pexels children on the beach" };
+  return { name: "search_pexels", args: maker ? { query, maker } : { query } };
 }
 
-function pickRandom<T>(items: T[], count: number) {
-  const copy = items.slice();
-  for (let index = copy.length - 1; index > 0; index -= 1) {
-    const swap = Math.floor(Math.random() * (index + 1));
-    const item = copy[index];
-    copy[index] = copy[swap];
-    copy[swap] = item;
-  }
-  return copy.slice(0, Math.max(0, count));
+function parseIngest(rest: string): { error: string } | { name: "ingest"; args: CommandArgs } {
+  const maker = namedValue(rest, "maker") ?? "";
+  const shape = (namedValue(rest, "shape") ?? "").trim();
+  const stripped = rest.replace(/(?:^|\s)(?:maker|shape|scope)=(?:"[^"]*"|\S+)/gi, " ").trim().toLowerCase();
+  const scope = !stripped || stripped === "all" ? "all" : stripped === "selected" ? "selected" : "";
+  if (!scope) return { error: "ingest is typed on its own, or as ingest selected." };
+  if (shape && shape !== "16:9" && shape !== "9:16" && shape !== "1:1") return { error: "shape is 16:9, 1:1, or 9:16." };
+  const args: CommandArgs = { scope };
+  if (maker) args.maker = maker;
+  if (shape) args.shape = shape;
+  return { name: "ingest", args };
+}
+
+function parseAnalyze(rest: string): { error: string } | { name: "analyze"; args: CommandArgs } {
+  if (!rest) return { error: "analyze needs what to look for. For example: analyze birds" };
+  const named = namedValue(rest, "query");
+  const scopeNamed = (namedValue(rest, "scope") ?? "").toLowerCase();
+  let query = named ?? rest;
+  query = query.replace(/(?:^|\s)(?:query|scope)=(?:"[^"]*"|\S+)/gi, " ");
+  const selected = scopeNamed === "selected" || /\bselected\b/i.test(query);
+  query = query.replace(/\bselected\b/gi, " ").trim().replace(/\s+/g, " ").replace(/^["']|["']$/g, "").slice(0, 40);
+  if (!query) return { error: "analyze needs what to look for. For example: analyze birds" };
+  if (scopeNamed && scopeNamed !== "all" && scopeNamed !== "selected") return { error: "analyze scope is all or selected." };
+  return { name: "analyze", args: { query, scope: selected ? "selected" : "all" } };
+}
+
+function agreesToLook(text: string) {
+  return /^(yes|yeah|yep|ok|okay|sure|do it|go ahead|look)\b/i.test(text.trim());
 }
 
 function parseMakeVideo(rest: string): { error: string } | { name: "make_video"; args: CommandArgs } {
@@ -420,8 +522,12 @@ function parseMakeVideo(rest: string): { error: string } | { name: "make_video";
   const secondsNamed = namedValue(rest, "seconds");
   const makerNamed = namedValue(rest, "maker");
   const shotNamed = namedValue(rest, "shot");
+  const countNamed = namedValue(rest, "count");
   let query = named ?? rest;
-  query = query.replace(/(?:^|\s)(?:maker|seconds|shot)=(?:"[^"]*"|\S+)/gi, " ");
+  query = query.replace(/(?:^|\s)(?:maker|seconds|shot|count)=(?:"[^"]*"|\S+)/gi, " ");
+  const random = /\brandom\b/i.test(query);
+  const collection = /\bcollection\b/i.test(query);
+  query = query.replace(/\b(?:random|collection)\b/gi, " ");
   let seconds = secondsNamed ? Number(secondsNamed) : Number.NaN;
   if (!named && !secondsNamed) {
     const split = query.match(/^(.*\D)\s+(\d+(?:\.\d+)?)$/);
@@ -433,12 +539,16 @@ function parseMakeVideo(rest: string): { error: string } | { name: "make_video";
   query = query.trim().replace(/\s+/g, " ").replace(/^["']|["']$/g, "").slice(0, 80);
   const maker = makerNamed?.trim().replace(/^["']|["']$/g, "").slice(0, 80) ?? "";
   const shot = shotNamed ? Number(shotNamed) : Number.NaN;
-  if (!query && !maker) return { error: "make_video needs a subject. For example: make_video children on the beach" };
+  const count = countNamed ? Number(countNamed) : Number.NaN;
+  if (!query && !maker && !collection) return { error: "make_video needs a subject. For example: make_video children on the beach" };
   const args: CommandArgs = {};
   if (query) args.query = query;
   if (maker) args.maker = maker;
   if (Number.isFinite(seconds) && seconds > 0) args.seconds = seconds;
   if (Number.isFinite(shot) && shot > 0) args.shot = shot;
+  if (Number.isFinite(count) && count > 0) args.count = count;
+  if (random) args.random = 1;
+  if (collection) args.collection = 1;
   return { name: "make_video", args };
 }
 
@@ -458,53 +568,174 @@ function videoReply(preview: Plan, about: string, asked: number, extra: string) 
   return `Here is a ${length} second video ${about}.${extra}${capped}`;
 }
 
-async function gatherFootage(query: string, needed: number, maker: string) {
-  const clips: SelectedClip[] = [];
-  const seen = new Set<string>();
-  let total = 0;
-  let fetchedPages = 0;
-  const maxPages = 16;
-  for (let page = 1; page <= maxPages; page += 4) {
-    const count = Math.min(4, maxPages - page + 1);
-    const batch = await Promise.all(
-      Array.from({ length: count }, (_, index) => {
-        const number = page + index;
-        const request = browsePexels(query, "16:9", number, searchPageSize);
-        return number === 1 ? request : request.catch(() => null);
-      }),
-    );
-    let empty = false;
-    for (const found of batch) {
-      if (!found) continue;
-      fetchedPages += 1;
-      total = found.total || total;
-      if (!found.clips.length) empty = true;
-      for (const clip of found.clips) {
-        if (seen.has(clip.id)) continue;
-        seen.add(clip.id);
-        clips.push({
-          id: clip.id,
-          link: clip.link,
-          author: clip.author,
-          sourcePage: clip.sourcePage,
-          duration: clip.duration,
-          image: clip.image,
-        });
-      }
-    }
-    const matched = maker ? clipsByMaker(clips, maker).length : clips.length;
-    if ((fetchedPages >= searchPages && matched >= needed) || empty || (total > 0 && clips.length >= total)) break;
-  }
+function libraryClips(clips: { id: string; maker: string; page: string; duration: number; location: string }[]): ChatClip[] {
+  return clips.map((clip) => {
+    const remote = clip.location.startsWith("https://") && clip.location.includes(".mp4") ? clip.location : "";
+    const local = remote ? null : filesForClip(clip.id, clip.location);
+    return {
+      id: clip.id,
+      link: remote || (local ? `/api/library?id=${clip.id}` : ""),
+      image: local?.still ? `/api/library?id=${clip.id}&kind=still` : undefined,
+      author: clip.maker || undefined,
+      sourcePage: clip.page.startsWith("https://") ? clip.page : undefined,
+      duration: clip.duration,
+    };
+  });
+}
+
+function blank(reply: string, extra: Partial<CommandEffect> = {}): CommandEffect {
   return {
-    total,
-    clips,
-    perPage: Math.min(80, Math.max(searchPageSize, fetchedPages * searchPageSize)),
+    forModel: extra.forModel ?? {},
+    reply,
+    browser: extra.browser ?? null,
+    preview: null,
+    settings: false,
+    clear: false,
+    editing: false,
+    replace: false,
+  };
+}
+
+async function searchOutside(args: CommandArgs, source: "model" | "direct"): Promise<CommandEffect> {
+  const raw = typeof args.query === "string" ? args.query : "";
+  const query = source === "model" ? subjectQuery(raw) : raw.trim();
+  if (!query) return blank("That needs a short subject, such as children on the beach.", { forModel: { error: "query must be a short subject." } });
+  const typedMaker = typeof args.maker === "string" ? args.maker : "";
+  const maker = makerName(typedMaker);
+  if (typedMaker.trim() && !maker) {
+    return blank("Name the maker, such as Kindel Media.", { forModel: { error: "maker must be a person's name, such as Kindel Media." } });
+  }
+  const found = await searchPexelsAll(query);
+  const matches = maker ? found.hits.filter((hit) => clipsByMaker([hit], maker).length > 0) : found.hits;
+  replaceIncoming(matches.map((hit) => ({
+    id: hit.id,
+    query,
+    maker: hit.author ?? "",
+    makerUrl: hit.authorUrl ?? "",
+    page: hit.sourcePage ?? "",
+    width: hit.width,
+    height: hit.height,
+    duration: hit.duration,
+    location: hit.sourcePage ?? "",
+    link: hit.link,
+    image: hit.image ?? "",
+  })));
+  if (!matches.length) {
+    const reply = maker ? `Nothing from ${maker} came up for ${query}.` : `Nothing came up for ${query}.`;
+    return blank(reply, { forModel: { query, maker: maker || undefined, total: 0 } });
+  }
+  const stopped = found.capped ? ` The search stopped after ${matches.length} videos.` : "";
+  const reply = maker
+    ? `Here are ${matches.length} videos about ${query} from ${maker}.${stopped}`
+    : `Here are ${matches.length} videos about ${query}.${stopped}`;
+  return blank(reply, {
+    forModel: { query, maker: maker || undefined, total: matches.length, capped: found.capped },
+    browser: {
+      query,
+      total: matches.length,
+      perPage: 12,
+      held: true,
+      clips: matches.map((hit) => ({
+        id: hit.id,
+        link: hit.link,
+        image: hit.image,
+        author: hit.author,
+        sourcePage: hit.sourcePage,
+        duration: hit.duration,
+      })),
+    },
+  });
+}
+
+function ingestVideos(args: CommandArgs, context: CommandContext): CommandEffect {
+  const scope = args.scope === "selected" ? "selected" : args.scope === "all" ? "all" : "";
+  if (!scope) return blank("Say whether to add every video from the search, or only the selected ones.", { forModel: { error: "scope must be all or selected." } });
+  const typedMaker = typeof args.maker === "string" ? args.maker : "";
+  const maker = makerName(typedMaker);
+  if (typedMaker.trim() && !maker) {
+    return blank("Name the maker, such as Kindel Media.", { forModel: { error: "maker must be a person's name, such as Kindel Media." } });
+  }
+  const shape = args.shape === "16:9" || args.shape === "9:16" || args.shape === "1:1" ? args.shape : "";
+  if (args.shape !== undefined && args.shape !== "" && !shape) {
+    return blank("The format is 16:9, 1:1, or 9:16.", { forModel: { error: "shape must be 16:9, 1:1, or 9:16." } });
+  }
+  if (scope === "selected" && !context.selection.length) {
+    return blank("Select the videos to add.", { forModel: { added: 0 } });
+  }
+  const result = ingestIncoming({
+    ids: scope === "selected" ? context.selection.map((clip) => clip.id) : null,
+    maker,
+    shape,
+  });
+  if (result.empty) return blank("Search for the videos first.", { forModel: { added: 0 } });
+  if (result.missing && result.matched === 0 && result.added === 0 && result.already === 0) {
+    return blank("Those videos are not in the latest search.", { forModel: { added: 0 } });
+  }
+  if (result.matched === 0) {
+    const limit = [shape, maker ? `from ${maker}` : ""].filter(Boolean).join(" ");
+    return blank(limit ? `None of these videos are ${limit}.` : "None of these videos can be added.", { forModel: { added: 0, maker: maker || undefined, shape: shape || undefined } });
+  }
+  const detail = [shape, maker ? `from ${maker}` : ""].filter(Boolean).join(" ");
+  const noun = result.added === 1 ? "video" : "videos";
+  const added = result.added === 0
+    ? ""
+    : detail
+      ? `Added ${result.added} ${noun}, ${detail}, to the library.`
+      : `Added ${result.added} ${noun} to the library.`;
+  const already = result.already
+    ? `${result.added === 0 ? "" : " "}${result.already} ${result.already === 1 ? "was" : "were"} already in the library.`
+    : "";
+  const missing = result.missing ? " Some of the selected videos were not in the latest search." : "";
+  return blank(`${added}${already}${missing}`, { forModel: { added: result.added, already: result.already, maker: maker || undefined, shape: shape || undefined } });
+}
+
+async function analyzeVideos(args: CommandArgs, source: "model" | "direct", context: CommandContext): Promise<CommandEffect> {
+  const raw = typeof args.query === "string" ? args.query : "";
+  const query = (source === "model" ? subjectQuery(raw) : raw.trim()).toLocaleLowerCase();
+  if (!query) {
+    return blank("That needs a short thing to look for, such as birds.", { forModel: { error: "query must be the element, such as birds." } });
+  }
+  const agreed = agreesToLook(context.request) || agreesToLook(context.priorRequest);
+  if (source === "model" && !agreed) {
+    return blank(`These videos have not been checked for ${query}. I can look through them. Should I?`, { forModel: { asked: true, query } });
+  }
+  const selected = args.scope === "selected";
+  const pool = selected ? context.selection : context.clips;
+  if (!pool.length) {
+    const reply = selected ? "Select a few clips first." : "Show a collection first.";
+    return blank(reply, { forModel: { error: reply } });
+  }
+  const result = await lookFor(query, pool.map((clip) => clip.id));
+  const found = searchLibrary(query).filter((clip) => result.ids.includes(clip.id));
+  const skipped = result.missing ? ` ${result.missing} ${result.missing === 1 ? "has" : "have"} not been looked at yet, so ${result.missing === 1 ? "it was" : "they were"} skipped.` : "";
+  const failed = result.failed ? ` ${result.failed} could not be checked.` : "";
+  const reply = found.length
+    ? `${found.length} of these ${result.ids.length} videos have ${query}.${skipped}${failed}`
+    : `None of these videos have ${query}.${skipped}${failed}`;
+  return {
+    forModel: { query, checked: result.checked, found: found.length, missing: result.missing, failed: result.failed },
+    reply,
+    browser: found.length ? { query, total: found.length, clips: libraryClips(found), perPage: 12, held: true } : null,
+    preview: null,
+    settings: false,
+    clear: false,
+    editing: false,
+    replace: false,
   };
 }
 
 async function makeVideo(args: CommandArgs, source: "model" | "direct", context: CommandContext): Promise<CommandEffect> {
   const raw = typeof args.query === "string" ? args.query : "";
-  const query = source === "model" ? subjectQuery(raw) : raw.trim();
+  const named = source === "model" ? subjectMention(context.request) : "";
+  const typed = source === "model" ? subjectQuery(raw) : raw.trim();
+  if (named && typed && !sameSubject(typed, named)) {
+    return {
+      forModel: { made: false, error: `The guest asked for a video about ${named}. Pass query "${named}". Do not substitute a different subject and do not ask them to shorten it.` },
+      reply: "That should use the subject you named.",
+      browser: null, preview: null, settings: false, clear: false, editing: false, replace: false,
+    };
+  }
+  const query = typed || named;
   const typedMaker = typeof args.maker === "string" ? args.maker : "";
   const maker = makerName(typedMaker);
   if (typedMaker.trim() && !maker) {
@@ -537,78 +768,89 @@ async function makeVideo(args: CommandArgs, source: "model" | "direct", context:
     }
   }
   const shot = namedShot && Number(args.shot) > 0 ? Number(args.shot) : null;
-  const sameSubject = !query || query.toLocaleLowerCase() === context.latestQuery.trim().toLocaleLowerCase();
-  const asked = namedLength ? Number(args.seconds) : maker && sameSubject && context.cut ? context.cut.duration : defaultCutSeconds;
+  const namedCount = args.count !== undefined;
+  if (source === "model") {
+    const stated = statedCount(context.request);
+    if (stated && (!namedCount || Math.abs(Number(args.count) - stated) > 0.01)) {
+      return {
+        forModel: { made: false, error: `The guest asked for ${stated} videos. Pass count: ${stated}. Do not use that number as the video length unless they also named a length.` },
+        reply: "A number of videos is needed.",
+        browser: null, preview: null, settings: false, clear: false, editing: false, replace: false,
+      };
+    }
+    if (askedRandom(context.request) && Number(args.random) !== 1) {
+      return {
+        forModel: { made: false, error: "The guest asked for a random choice. Pass random: true." },
+        reply: "Say if the choice should be random.",
+        browser: null, preview: null, settings: false, clear: false, editing: false, replace: false,
+      };
+    }
+    if (askedCollection(context.request) && Number(args.collection) !== 1) {
+      return {
+        forModel: { made: false, error: "The guest means the videos already listed. Pass collection: true and the subject already on screen." },
+        reply: "The videos already listed can be used.",
+        browser: null, preview: null, settings: false, clear: false, editing: false, replace: false,
+      };
+    }
+  }
+  const collection = Number(args.collection) === 1;
+  const random = Number(args.random) === 1;
+  const subject = query || (collection ? context.latestQuery.trim() : "");
+  const asked = namedLength ? Number(args.seconds) : maker && context.cut ? context.cut.duration : defaultCutSeconds;
   if (!Number.isFinite(asked) || asked <= 0) {
     return { forModel: { made: false, error: "Pass the length in seconds, or omit it." }, reply: "A length in seconds is needed.", browser: null, preview: null, settings: false, clear: false, editing: false, replace: false };
   }
-  if (!query && !maker) {
+  if (!subject && !maker && !collection) {
     return {
       forModel: { made: false, error: "query must be a short subject, such as children on the beach. If the guest asked for a video from selected clips, call make_cut." },
       reply: "That needs a short subject, such as children on the beach.",
       browser: null, preview: null, settings: false, clear: false, editing: false, replace: false,
     };
   }
-  const needed = shotsNeeded(Math.min(asked, maxCutSeconds), shot);
-  if (maker && sameSubject) {
-    const pool = context.clips.length ? context.clips : context.selection;
-    const matched = clipsByMaker(pool, maker);
-    if (matched.length >= needed || !query) {
-      if (!matched.length) {
-        return {
-          forModel: { made: false, maker, matches: 0 },
-          reply: pool.length ? `None of these clips are from ${maker}.` : "Make a video first, then name the maker.",
-          browser: null, preview: null, settings: false, clear: false, editing: false, replace: false,
-        };
-      }
-      const chosen = chooseClips(matched, needed, shot);
-      const preview = await cutFromSelection(chosen, asked, "", context.latestQuery || query, shot ?? 0);
-      const label = makerLabel(chosen);
-      const shortfall = matched.length < needed ? ` Only ${matched.length} of these clips ${matched.length === 1 ? "is" : "are"} theirs.` : "";
-      return {
-        forModel: { made: true, maker: label, seconds: preview.duration, clips: preview.clips.length, matches: matched.length, shot },
-        reply: videoReply(preview, `from ${label}`, asked, `${shortfall}${shotNote(preview, shot)}`),
-        browser: null,
-        preview,
-        settings: false,
-        clear: false,
-        editing: false,
-        replace: false,
-        picked: chosen.map((clip) => clip.id),
-      };
-    }
-  }
-  const found = await gatherFootage(query, needed, maker);
-  if (!found.clips.length) {
+  if (collection && !context.clips.length) {
     return {
-      forModel: { made: false, query, total: found.total },
-      reply: `Nothing came up for ${query}.`,
-      browser: { query, total: found.total, clips: [], perPage: found.perPage },
-      preview: null, settings: false, clear: false, editing: false, replace: false,
+      forModel: { made: false, error: "No collection is on screen. Ask the guest to show videos first, or call make_video with a subject and collection false." },
+      reply: "Show a collection first.",
+      browser: null, preview: null, settings: false, clear: false, editing: false, replace: false,
     };
   }
-  const matched = maker ? clipsByMaker(found.clips, maker) : found.clips;
-  if (maker && !matched.length) {
+  const needed = namedCount ? Math.min(selectionLimit, Math.max(1, Math.round(Number(args.count)))) : shotsNeeded(Math.min(asked, maxCutSeconds), shot);
+  const found = chooseLibraryRanges(subject, needed, {
+    ids: collection ? context.clips.map((clip) => clip.id) : null,
+    maker,
+    random,
+  });
+  const label = subject ? `about ${subject}` : maker ? `from ${maker}` : "from this collection";
+  if (!found.usable) {
+    const reply = collection && found.listed === 0
+      ? "Those videos are not in the library yet."
+      : collection && !found.matched
+        ? `There are no videos ${label} in this set.`
+      : found.matched && !found.analyzed
+        ? `The videos ${label} have not been looked at yet, so a video cannot be cut from them.`
+        : found.analyzed
+          ? `The videos ${label} have writing in the picture, so none were used.`
+          : maker && !found.matched
+            ? `Nothing from ${maker} is in the library${subject ? ` for ${subject}` : ""}.`
+            : `There are no videos ${label}. Ask to search Pexels if you want to look further.`;
     return {
-      forModel: { made: false, query, maker, matches: 0, total: found.total },
-      reply: `Nothing from ${maker} came up for ${query}.`,
-      browser: { query, total: found.total, clips: found.clips, perPage: found.perPage },
-      preview: null, settings: false, clear: false, editing: false, replace: false,
+      forModel: { made: false, query: subject, maker: maker || undefined, matched: found.matched, analyzed: found.analyzed },
+      reply,
+      browser: null, preview: null, settings: false, clear: false, editing: false, replace: false,
     };
   }
-  const chosen = chooseClips(matched, needed, shot);
-  const preview = await cutFromSelection(chosen, asked, "", query, shot ?? 0);
-  const about = maker ? `from ${makerLabel(chosen)}` : `about ${query}`;
-  const shortfall = maker && matched.length < needed ? ` Only ${matched.length} of these clips ${matched.length === 1 ? "is" : "are"} theirs.` : "";
+  const preview = await cutFromRanges(found.ranges, asked, subject || maker || "this collection", shot ?? 0);
+  const shortfall = found.usable < needed ? ` The library had ${found.usable} matching ${found.usable === 1 ? "video" : "videos"}.` : "";
   return {
-    forModel: { made: true, query, maker: maker || undefined, seconds: preview.duration, clips: preview.clips.length, shot, total: found.total, pool: found.clips.length },
-    reply: videoReply(preview, about, asked, `${shortfall}${shotNote(preview, shot)}`),
-    browser: { query, total: found.total, clips: found.clips, perPage: found.perPage },
+    forModel: { made: true, query: subject, maker: maker || undefined, seconds: preview.duration, clips: preview.clips.length, shot, matched: found.usable, random, collection },
+    reply: videoReply(preview, label, asked, `${shortfall}${shotNote(preview, shot)}`),
+    browser: null,
     preview,
     settings: false,
     clear: false,
     editing: false,
     replace: false,
+    picked: preview.clips.map((clip) => clip.id),
   };
 }
 
@@ -683,9 +925,15 @@ function editCut(args: CommandArgs, context: CommandContext): CommandEffect {
   }
   if (action === "add") {
     if (!context.selection.length) return idle("Select a few clips first.", { error: "No clips are selected. Ask the guest to select clips. Do not search." });
-    const result = addShots(cut, context.selection);
+    const found = rangesForIds(context.selection.map((clip) => clip.id));
+    if (!found.ranges.length) {
+      const reply = blockedSelection(found);
+      return idle(reply, { error: reply });
+    }
+    const result = appendRanges(cut, found.ranges);
     if ("error" in result) return idle(result.error, { error: result.error });
-    const reply = result.added === 1 ? "Added 1 clip." : `Added ${result.added} clips.`;
+    const skipped = selectionNote(found);
+    const reply = `${result.added === 1 ? "Added 1 clip." : `Added ${result.added} clips.`}${skipped ? ` ${skipped}` : ""}`;
     return { ...idle(reply, { preview: result.plan }), forModel: { added: result.added, clips: result.plan.clips.length, seconds: result.plan.duration } };
   }
   if (action === "trim") {

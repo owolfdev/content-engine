@@ -6,7 +6,7 @@ import { ChatBrowserView } from "@/app/chat-browser";
 import { ChatPreviewView } from "@/app/chat-preview";
 import { ProjectSettings } from "@/app/project-settings";
 import type { ChatClip, ChatMessage, SelectedClip } from "@/lib/chat";
-import { addShots } from "@/lib/edit-cut";
+import { appendRanges } from "@/lib/edit-cut";
 import type { Plan } from "@/lib/plan";
 import { defaultSession, styleGuide, type StyleSession } from "@/lib/style";
 
@@ -80,12 +80,19 @@ export function ChatScreen({ titleFont, bodyFont }: { titleFont: string; bodyFon
     document.title = session?.wordmark.trim() || "Video";
   }, [session]);
 
-  function addToVideo(clips: SelectedClip[]) {
+  async function addToVideo(clips: SelectedClip[]) {
     const openCut = [...messages].reverse().find((message) => message.kind === "preview" && message.editing);
     const latestCut = [...messages].reverse().find((message) => message.kind === "preview");
     const cutMessage = openCut ?? latestCut;
     if (!cutMessage || cutMessage.kind !== "preview") return "Make a video first.";
-    const result = addShots(cutMessage.plan, clips);
+    const response = await fetch("/api/library/ranges", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: clips.map((clip) => clip.id) }),
+    });
+    const data = (await response.json().catch(() => null)) as { ranges?: Parameters<typeof appendRanges>[1]; reply?: string } | null;
+    if (!response.ok || !data?.ranges?.length) return data?.reply || "Those videos are not in the library yet.";
+    const result = appendRanges(cutMessage.plan, data.ranges);
     if ("error" in result) return result.error;
     setMessages((current) =>
       current.map((message) => {
@@ -93,7 +100,8 @@ export function ChatScreen({ titleFont, bodyFont }: { titleFont: string; bodyFon
         return { ...message, plan: result.plan, prior: message.plan, editing: true };
       }),
     );
-    return result.added === 1 ? "Added 1 clip." : `Added ${result.added} clips.`;
+    const added = result.added === 1 ? "Added 1 clip." : `Added ${result.added} clips.`;
+    return data.reply ? `${added} ${data.reply}` : added;
   }
 
   function updateSession(next: StyleSession) {
@@ -189,7 +197,7 @@ export function ChatScreen({ titleFont, bodyFont }: { titleFont: string; bodyFon
         method: "POST",
         headers: { "Content-Type": "application/json" },
         cache: "no-store",
-        signal: AbortSignal.timeout(45_000),
+        signal: AbortSignal.timeout(120_000),
         body: JSON.stringify({
           messages: history.filter((message) => message.kind === "text").map((message) => ({ role: message.role, text: message.text })),
           selection,
@@ -202,7 +210,7 @@ export function ChatScreen({ titleFont, bodyFont }: { titleFont: string; bodyFon
       const data = (await response.json()) as {
         error?: string;
         reply?: string;
-        browser?: { query: string; total: number; clips: ChatClip[]; perPage?: number };
+        browser?: { query: string; total: number; clips: ChatClip[]; perPage?: number; held?: boolean };
         preview?: Plan;
         settings?: boolean;
         clear?: boolean;
@@ -234,6 +242,7 @@ export function ChatScreen({ titleFont, bodyFont }: { titleFont: string; bodyFon
           remembered,
           page: 1,
           perPage: data.browser.perPage ?? 12,
+          held: data.browser.held ?? false,
         });
       }
       if (response.ok && data.settings) {

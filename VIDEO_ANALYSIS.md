@@ -62,11 +62,19 @@ FFmpeg, Whisper, optical flow, and MediaPipe run on the machine. The model call 
 
 One JSON file per clip, `library/analysis/{id}.json`. The catalog remains the list of files. The analysis record is what the planner reads. Coordinates are fractions of the frame, origin at the top left, so a crop works at any output size.
 
+`source` is copied from the provider, not guessed by the model. For a Pexels file that is the maker name, the maker page, the video page, and the Pexels license. Pexels search tags come back empty, so there is nothing else to copy. Width, height, and duration stay in `technical`, taken from the file.
+
 ```json
 {
   "clipId": "39465598",
   "analyzedAt": "2026-10-18T00:00:00Z",
   "duration": 8.01,
+  "source": {
+    "maker": "Kindel Media",
+    "makerUrl": "https://www.pexels.com/@kindelmedia",
+    "page": "https://www.pexels.com/video/example-39465598/",
+    "license": "Pexels License"
+  },
   "technical": {
     "width": 1920,
     "height": 1080,

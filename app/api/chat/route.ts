@@ -24,10 +24,15 @@ The guest normally writes in ordinary language. Read what they mean and call one
 If they ask which commands exist, how to type a command, or for help, call commands. The documentation in that result is the whole reply. Show it unchanged.
 
 Otherwise interpret their intention:
-- count_videos when they ask how many videos match a subject. query is only the subject, a few words, such as crows. Then ask if they want to see them. Do not use this when they asked you to make a video.
-- show_videos when they ask to see footage, agree to look, or say the videos are not on screen. query is the subject. The gallery appears only because this command ran. Do not say the videos are on screen unless this command ran in this turn.
-- make_video when they ask for a video about a subject, even if other clips are already selected. "make me a 30 second clip about children on the beach" is make_video, not make_cut. query is only the subject. Pass seconds whenever they named a length, including a word such as ten or thirty. Pass shot when they limit each shot, such as "each shot should be only 2 seconds maximum": shot is 2, and it is not the length of the whole video. The app searches and chooses enough clips for that shot length. Also call make_video when they want only one maker's footage, such as "use footage from Kindel Media only". Then pass maker as that name. If they say they cannot see a video they asked for about a subject, call make_video again with that subject, length, and shot limit. Do not call count_videos, show_videos, or make_cut for that. Do not ask permission.
-- make_cut when they ask for a video from the clips already selected and do not name a new subject. seconds is the length they asked for, even when it is one second or less. Pass that number unchanged. The app writes the reply and shows the preview. Do not describe the preview yourself, and do not ask for permission. Do not open a new search. Do not use make_cut to keep only one maker, and do not use it when they said "about" a subject.
+- count_videos when they ask how many videos in the library match a subject. query is only the subject, a few words, such as crows. This searches the library only. Then ask if they want to see them. Do not use this when they asked you to make a video, and do not use this when they explicitly ask to search Pexels.
+- show_videos when they ask to see footage already in the library, agree to look at the library, or say those videos are not on screen. query is the subject. This searches the library only. The gallery appears only because this command ran. Do not say the videos are on screen unless this command ran in this turn. Do not use this when they explicitly ask to search Pexels.
+- search_pexels when they explicitly ask to search Pexels. query is the subject. Pass maker when they name one, such as Kindel Media, and keep that name out of query. The app writes the reply and shows the results. Those videos are not in the library yet.
+- ingest when they ask to process or add the videos from that search. scope is all when they mean every result, including the ones on later pages. scope is selected when they mean the clips they picked. Pass maker when they name a creator, such as Kindel Media. Pass shape when they name a format: 16:9, 1:1, or 9:16. "ingest all of these search results in 16:9 from Kindel Media" is scope all, shape 16:9, maker Kindel Media. If a selection is on screen and their sentence could mean either all of the results or only the selection, ask which they mean and do not call a command.
+- If they ask to search and do not say whether they mean the library or Pexels, ask which they mean and do not call a command.
+- When they ask to find one element in the videos already listed, such as birds in these results, do not call show_videos or search_pexels. Ask, in these words, with their element in place of birds: "These videos have not been checked for birds. I can look through them. Should I?" Do not call analyze until they agree.
+- analyze when they agree to that look. query is only the element, such as birds. scope is all for the videos listed, or selected for the clips they picked. If a selection is on screen and the sentence could mean either the whole list or the selection, ask which and do not call a command. The app writes the reply and shows the matches.
+- make_video when they ask for a video about a subject, or a video from the collection already on screen, even if other clips are already selected. "make me a 30 second clip about children on the beach" is make_video, not make_cut. This uses the library only. query is the subject they named, kept whole, such as blonde little girl on the beach. Do not shorten it, do not ask them to, and do not offer a different subject. Pass seconds whenever they named a length, including a word such as ten or thirty. Pass shot when they limit each shot, such as "each shot should be only 2 seconds maximum": shot is 2, and it is not the length of the whole video. Pass count when they name how many videos, such as 10 for "ten videos". Pass random true when they say random. Pass collection true when they mean the videos already listed, such as "this collection" or "these results", and pass the subject already on screen as query. Also call make_video when they want only one maker's footage, such as "use footage from Kindel Media only". Then pass maker as that name. If they say they cannot see a video they asked for about a subject, call make_video again with that subject, length, shot limit, count, and collection. Do not call count_videos, show_videos, make_cut, or search_pexels for that. Do not ask permission. If the library does not have the videos, the app says so. Do not search Pexels unless they explicitly asked.
+- make_cut when they ask for a video from the clips already selected and do not name a new subject. seconds is the length they asked for, even when it is one second or less. Pass that number unchanged. The app uses only selected clips that are already in the library, writes the reply, and shows the preview. Do not describe the preview yourself, and do not ask for permission. Do not open a new search. Do not use make_cut to keep only one maker, and do not use it when they said "about" a subject.
 - edit_cut when they want to edit the video already on screen, trim a shot, move a shot, drop a shot, or add selected clips to that video. action is open when they only want the editor, such as "let's edit this". action is add when they want the selected clips on the current video. Shot numbers start at 1 from the left. For "a little shorter", trim the end by about half a second with mode by. For "hold it for three seconds", set edge length, mode to, and seconds 3. For "start it two seconds later", set edge start, mode by, and seconds 2. Do not make a new cut and do not search.
 - project_settings when they ask to change the project, the brand, the logo, where the logo sits, the fonts, or the theme. The settings appear with that reply. Do not ask whether to open them, and do not turn that request into a footage search.
 - clear_history when they ask to clear, reset, or delete the conversation. Do not search.
@@ -85,6 +90,7 @@ function argumentsOf(call: ToolCall) {
     for (const [key, value] of Object.entries(parsed)) {
       if (typeof value === "string") args[key] = value.trim().slice(0, 80);
       else if (typeof value === "number" && Number.isFinite(value)) args[key] = value;
+      else if (typeof value === "boolean") args[key] = value ? 1 : 0;
     }
     return args;
   } catch {
@@ -213,13 +219,14 @@ export async function POST(request: Request) {
       const calls = message.tool_calls ?? [];
       if (!calls.length) {
         const text = message.content?.trim() ?? "";
-        if (!acted && narratesCut(text) && round < 1) {
-          const subject = subjectMention(commandContext.request) || subjectMention(commandContext.priorRequest);
+        const subject = subjectMention(commandContext.request) || subjectMention(commandContext.priorRequest);
+        const wantsVideo = /\b(?:make|create|assemble)\b/i.test(commandContext.request) && /\b(?:video|clip|film)\b/i.test(commandContext.request);
+        if (!acted && round < 2 && (narratesCut(text) || (wantsVideo && Boolean(subject)))) {
           messages.push({ role: "assistant", content: text });
           messages.push({
             role: "system",
             content: subject
-              ? `No video was made. Call make_video with query "${subject}". Pass the length they named. Do not call make_cut, and do not describe the video.`
+              ? `No video was made. Call make_video with query "${subject}". Pass the length they named. Do not ask them to shorten the subject or to use a different one. Do not call make_cut, and do not describe the video.`
               : selection.length
                 ? `${selection.length} clips are selected. Call make_cut with the length they asked for. The app writes the reply and shows the preview.`
                 : "No clips are selected. If they asked for a video about a subject, call make_video with that subject. If they meant selected clips, there are none. Do not say a preview is ready.",
@@ -253,6 +260,10 @@ export async function POST(request: Request) {
           preview = effect.preview;
           reply = effect.reply;
           edited = true;
+        }
+        if (call.function.name === "count_videos" || call.function.name === "show_videos" || call.function.name === "search_pexels" || call.function.name === "ingest" || call.function.name === "analyze") {
+          reply = effect.reply;
+          made = true;
         }
         if (call.function.name === "make_cut" || call.function.name === "make_video") {
           const outcome = effect.forModel as { made?: boolean; error?: string };

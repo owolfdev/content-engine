@@ -35,6 +35,7 @@ export type ChatBrowser = {
   selected: string[];
   page?: number;
   perPage?: number;
+  held?: boolean;
   remembered?: ChatClip[];
 };
 

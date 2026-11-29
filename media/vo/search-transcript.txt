@@ -1,0 +1,20 @@
+0:00.00–0:02.92  This is a demonstration for the video content engine.
+0:04.42–0:07.44  Let's look at how we can search media and store metadata
+0:07.60–0:11.66  so the system can better use our footage in automated content creation.
+0:12.28–0:17.32  So, to search for media, you type directly, just like you would with an AI chatbot.
+0:18.02–0:19.12  Ask to see videos.
+0:19.84–0:22.02  We should see results from our library here.
+0:22.76–0:24.58  You can request a video to be created.
+0:25.12–0:26.42  It appears in a preview pane.
+0:27.02–0:31.30  Footage can be from a local library or even from a remote API like Pexels.
+0:32.00–0:33.44  We have that connected here.
+0:34.48–0:37.32  Search reads from our local metadata library in a database.
+0:37.96–0:43.72  And once it's in the database, a local media file or a video on a remote API are read the same way.
+0:44.16–0:49.52  We ingest media into the library based on a search term, like children at the beach.
+0:49.82–0:53.70  We can narrow the search filter to include two little boys, for example.
+0:54.40–0:56.70  If that level of detail is not in the library,
+0:57.34–1:01.94  the system will ask if we want the footage analyzed to find media featuring two little boys.
+1:02.58–1:03.54  You could type yes.
+1:03.98–1:08.36  The footage is analyzed and a note is added to the DB only where that element appears.
+1:08.72–1:11.78  Then ask for a short video about the two little boys on the beach.
+1:12.22–1:14.94  It's made from those moments, right in the same chat.

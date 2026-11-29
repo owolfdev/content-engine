@@ -330,6 +330,68 @@ export async function browsePexels(phrase: string, shape: PlanShape = "16:9", pa
   return { total: body.total_results ?? clips.length, page: safePage, perPage: safePerPage, clips };
 }
 
+export type PexelsHit = BrowseClip & {
+  authorUrl?: string;
+  width: number;
+  height: number;
+};
+
+export async function searchPexelsAll(phrase: string) {
+  const query = phrase.trim();
+  if (!query) return { reported: 0, hits: [] as PexelsHit[], capped: false };
+  const hits: PexelsHit[] = [];
+  const seen = new Set<string>();
+  let reported = 0;
+  const maxPages = 20;
+  let pages = 0;
+  for (let page = 1; page <= maxPages; page += 1) {
+    const body = await readOpenPage(query, page, 80);
+    const videos = body.videos ?? [];
+    pages += 1;
+    if (page === 1) reported = body.total_results ?? videos.length;
+    if (!videos.length || (page > 1 && (body.total_results ?? reported) === 0)) break;
+    for (const video of videos) {
+      const id = String(video.id ?? "");
+      const files = (video.video_files ?? []).filter((file) => file.file_type === "video/mp4" && file.link && file.width && file.height);
+      const best = [...files].sort((a, b) => ((b.width ?? 0) * (b.height ?? 0)) - ((a.width ?? 0) * (a.height ?? 0)))[0];
+      if (!id || !best?.link || seen.has(id)) continue;
+      seen.add(id);
+      hits.push({
+        id,
+        link: best.link,
+        image: video.video_pictures?.find((picture) => picture.picture)?.picture,
+        author: video.user?.name,
+        authorUrl: video.user?.url,
+        sourcePage: video.url,
+        duration: Math.max(1, Number(video.duration) || 8),
+        width: best.width ?? 0,
+        height: best.height ?? 0,
+      });
+    }
+    if (videos.length < 80 || (reported > 0 && hits.length >= reported)) break;
+  }
+  return { reported, hits, capped: pages >= maxPages && reported > hits.length };
+}
+
+async function readOpenPage(phrase: string, page: number, perPage: number) {
+  const key = process.env.PEXELS_API_KEY;
+  if (!key) throw new Error("Footage is unavailable right now.");
+  const endpoint = new URL("https://api.pexels.com/videos/search");
+  endpoint.searchParams.set("query", phrase);
+  endpoint.searchParams.set("per_page", String(perPage));
+  endpoint.searchParams.set("page", String(page));
+  const response = await fetch(endpoint, {
+    headers: { Authorization: key, "User-Agent": "content-engine" },
+    cache: "no-store",
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (response.status === 401 || response.status === 403) {
+    throw new Error("Footage is unavailable right now.");
+  }
+  if (!response.ok) throw new Error("The search did not go through. Try again.");
+  return (await response.json()) as { videos?: PexelsVideo[]; total_results?: number };
+}
+
 export async function browsePexelsSpread(phrase: string, pages = 4, perPage = 12, shape: PlanShape = "16:9") {
   const query = phrase.trim();
   const pageCount = Math.min(8, Math.max(1, Math.floor(pages) || 1));

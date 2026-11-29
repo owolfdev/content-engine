@@ -7,20 +7,36 @@ Counts videos for a subject.
 count_videos crows
 
 show_videos
-Shows videos for a subject.
+Shows videos already in the library for a subject.
 show_videos wolves
 
+search_pexels
+Searches Pexels. The videos are not in the library until they are added. A maker name keeps only that person's footage.
+search_pexels children on the beach
+search_pexels dogs in the park maker="Kindel Media"
+
+ingest
+Adds the videos from the latest Pexels search to the library. The file stays where it was. On its own, this adds every result. A maker or a format keeps only those. ingest selected adds only the clips you picked.
+ingest
+ingest maker="Kindel Media" shape=16:9
+ingest selected
+
+analyze
+Looks through the videos already listed for one thing the first pass did not record, such as birds. It asks before it looks. analyze selected looks through the clips you picked.
+analyze birds
+analyze birds selected
+
 make_video
-Makes a video about a subject. Several pages of footage open, and four clips are chosen from them. The video is 15 seconds unless a length is named. A shot limit uses enough clips to fill that length, and no shot runs longer.
+Makes a video from videos already in the library. The choice uses the stored scene, action, camera, and the seconds that match. The video is 15 seconds unless a length is named, and it uses four clips unless a count or a shot limit is named. A shot limit uses enough clips to fill that length, and no shot runs longer. collection uses the videos already listed. random shuffles them.
 make_video children on the beach shot=2 seconds=30
 make_video children on the beach
 make_video children on the beach 10
-After a video is on screen, name a maker to keep only that person's clips.
-make_video maker="Kampus Production"
+make_video children on the beach seconds=10 count=10 random collection
+make_video maker="Kindel Media"
 
 make_cut
-Makes a video from the clips you have selected.
-The length is whatever you ask for, up to 10 minutes. Every selected clip is used, up to 60.
+Makes a video from the clips you have selected, when those clips are already in the library. A clip that was only searched is left out.
+The length is whatever you ask for, up to 10 minutes. Every ready clip is used, up to 60.
 make_cut 12
 
 edit_cut
