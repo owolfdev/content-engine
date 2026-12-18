@@ -1,6 +1,7 @@
 import { connection } from "next/server";
 import type { SelectedClip } from "@/lib/chat";
 import { parseDirect, runCommand, subjectMention, tools, type Gallery } from "@/lib/commands";
+import { acceptsLine, asksForVoice, lineInReply } from "@/lib/voice-line";
 import { selectionLimit } from "@/lib/chat-cut";
 import type { Plan, PlanClip } from "@/lib/plan";
 
@@ -31,14 +32,18 @@ Otherwise interpret their intention:
 - If they ask to search and do not say whether they mean the library or Pexels, ask which they mean and do not call a command.
 - When they ask to find one element in the videos already listed, such as birds in these results, do not call show_videos or search_pexels. Ask, in these words, with their element in place of birds: "These videos have not been checked for birds. I can look through them. Should I?" Do not call analyze until they agree.
 - analyze when they agree to that look. query is only the element, such as birds. scope is all for the videos listed, or selected for the clips they picked. If a selection is on screen and the sentence could mean either the whole list or the selection, ask which and do not call a command. The app writes the reply and shows the matches.
-- make_video when they ask for a video about a subject, or a video from the collection already on screen, even if other clips are already selected. "make me a 30 second clip about children on the beach" is make_video, not make_cut. This uses the library only. query is the subject they named, kept whole, such as blonde little girl on the beach. Do not shorten it, do not ask them to, and do not offer a different subject. Pass seconds whenever they named a length, including a word such as ten or thirty. Pass shot when they limit each shot, such as "each shot should be only 2 seconds maximum": shot is 2, and it is not the length of the whole video. Pass count when they name how many videos, such as 10 for "ten videos". Pass random true when they say random. Pass collection true when they mean the videos already listed, such as "this collection" or "these results", and pass the subject already on screen as query. Also call make_video when they want only one maker's footage, such as "use footage from Kindel Media only". Then pass maker as that name. If they say they cannot see a video they asked for about a subject, call make_video again with that subject, length, shot limit, count, and collection. Do not call count_videos, show_videos, make_cut, or search_pexels for that. Do not ask permission. If the library does not have the videos, the app says so. Do not search Pexels unless they explicitly asked.
-- make_cut when they ask for a video from the clips already selected and do not name a new subject. seconds is the length they asked for, even when it is one second or less. Pass that number unchanged. The app uses only selected clips that are already in the library, writes the reply, and shows the preview. Do not describe the preview yourself, and do not ask for permission. Do not open a new search. Do not use make_cut to keep only one maker, and do not use it when they said "about" a subject.
+- make_video when they ask for a video about a subject, or a video from the collection already on screen, even if other clips are already selected. "make me a 30 second clip about children on the beach" is make_video, not make_cut. A voiceover topic is not a footage subject. This uses the library only. query is the subject they named, kept whole, such as blonde little girl on the beach. Do not shorten it, do not ask them to, and do not offer a different subject. Pass seconds whenever they named a length, including a word such as ten or thirty. Pass shot when they limit each shot, such as "each shot should be only 2 seconds maximum": shot is 2, and it is not the length of the whole video. Pass count when they name how many videos, such as 10 for "ten videos". Pass random true when they say random. Pass collection true when they mean the videos already listed, such as "this collection" or "these results", and pass the subject already on screen as query. Also call make_video when they want only one maker's footage, such as "use footage from Kindel Media only". Then pass maker as that name. If they say they cannot see a video they asked for about a subject, call make_video again with that subject, length, shot limit, count, and collection. Do not call count_videos, show_videos, make_cut, or search_pexels for that. Do not ask permission. If the library does not have the videos, the app says so. Do not search Pexels unless they explicitly asked.
+- make_cut when they ask for a video from the clips already selected and do not name a new subject. seconds is the length they asked for, even when it is one second or less. When they did not name a length, the app keeps the length of the video on screen. A voiceover and subtitle setting on the video on screen carry over to the new one. Pass that number unchanged. The app uses only selected clips that are already in the library, writes the reply, and shows the preview. Do not describe the preview yourself, and do not ask for permission. Do not open a new search. Do not use make_cut to keep only one maker, and do not use it when they said "about" a subject. If they also ask for a voiceover, call voiceover instead of make_cut.
+- voiceover when they ask for a voiceover, VO, or narration. Also call it when they ask for a video from the selected clips and a spoken line. The words after "about" in that request are the topic of the line, not footage to search for. Pass topic as that topic. Pass line only when they wrote the words to be spoken, unchanged. Pass seconds when they named a length for a new video. The app writes the line when they did not, shows it, and waits. Do not write the line yourself, do not say it was recorded, and do not call make_video or make_cut for the spoken topic.
 - edit_cut when they want to edit the video already on screen, trim a shot, move a shot, drop a shot, or add selected clips to that video. action is open when they only want the editor, such as "let's edit this". action is add when they want the selected clips on the current video. Shot numbers start at 1 from the left. For "a little shorter", trim the end by about half a second with mode by. For "hold it for three seconds", set edge length, mode to, and seconds 3. For "start it two seconds later", set edge start, mode by, and seconds 2. Do not make a new cut and do not search.
+- sound_and_text when they ask to add, remove, or change the music, or to remove or restore the subtitle or the title. The subtitle is the voiceover text on the picture. Removing it keeps the voice. "add music and remove the subtitle" is music on and subtitle off in one call. Pass title only when they mention the title. When they give new words for the title, pass heading with those words exactly. "For the title, let's use: Sun-filled days by the beach" is heading "Sun-filled days by the beach". The title is the main heading, not the subtitle. Never use edit_cut for these, and never trim, move, or remove a shot for them.
+- show_preview when they ask for the preview, ask to see or play the video again, or ask for an updated preview. Do not tell them to download for that.
+- When they ask to download or save the video, do not call a command. Reply: "Press Download video under the preview."
 - project_settings when they ask to change the project, the brand, the logo, where the logo sits, the fonts, or the theme. The settings appear with that reply. Do not ask whether to open them, and do not turn that request into a footage search.
 - clear_history when they ask to clear, reset, or delete the conversation. Do not search.
 
 Do not mention commands, software, stock sites, servers, files, or how the app is built unless they asked to see the commands.
-Do not offer to record a voiceover. The preview is silent.`;
+A spoken line is recorded only after they accept the line the app shows. Do not record it yourself.`;
 
 function readMessages(value: unknown) {
   if (!Array.isArray(value)) return [];
@@ -88,7 +93,8 @@ function argumentsOf(call: ToolCall) {
     const parsed = JSON.parse(call.function.arguments) as Record<string, unknown>;
     const args: Record<string, string | number> = {};
     for (const [key, value] of Object.entries(parsed)) {
-      if (typeof value === "string") args[key] = value.trim().slice(0, 80);
+      const cap = key === "line" ? 400 : key === "topic" ? 160 : 80;
+      if (typeof value === "string") args[key] = value.trim().slice(0, cap);
       else if (typeof value === "number" && Number.isFinite(value)) args[key] = value;
       else if (typeof value === "boolean") args[key] = value ? 1 : 0;
     }
@@ -148,7 +154,7 @@ export async function POST(request: Request) {
   await connection();
   const key = process.env.OPENAI_API_KEY;
 
-  let payload: { messages?: unknown; selection?: unknown; clips?: unknown; latestQuery?: unknown; cut?: unknown; wordmark?: unknown } = {};
+  let payload: { messages?: unknown; selection?: unknown; clips?: unknown; latestQuery?: unknown; cut?: unknown; wordmark?: unknown; pendingLine?: unknown; musicId?: unknown } = {};
   try {
     payload = (await request.json()) as typeof payload;
   } catch {
@@ -163,6 +169,7 @@ export async function POST(request: Request) {
   const latestQuery = typeof payload.latestQuery === "string" ? payload.latestQuery.trim().slice(0, 80) : "";
   const cut = readCut(payload.cut);
   const wordmark = typeof payload.wordmark === "string" ? payload.wordmark.trim().slice(0, 80) : "";
+  const musicId = typeof payload.musicId === "string" ? payload.musicId.trim().slice(0, 40) : "none";
   const makers = makerSummary(clips.length ? clips : selection);
   const context = [
     wordmark ? `The property is called "${wordmark}". Use that name.` : "No property name is set. Do not invent one.",
@@ -172,7 +179,8 @@ export async function POST(request: Request) {
         ? `${selection.length} clips are selected.`
         : "No browser is open and no clips are selected.",
     makers ? `Makers on screen: ${makers}.` : "",
-    cut ? `A video is on screen with ${cut.clips.length} clips, lasting ${cut.duration} seconds.` : "No video is on screen yet.",
+    cut ? `A video is on screen with ${cut.clips.length} clips, lasting ${cut.duration} seconds. Its title reads "${cut.title}" and is ${cut.hideTitle ? "off" : "on"}. ${cut.spokenLine?.trim() ? `It has a recorded voiceover; its subtitle is ${cut.showSubtitle ? "on" : "off"}.` : "It has no voiceover."}` : "No video is on screen yet.",
+    musicId && musicId !== "none" ? `Music is on: ${musicId}.` : "Music is off.",
   ].filter(Boolean).join(" ");
 
   const userTurns = history.filter((message) => message.role === "user");
@@ -183,13 +191,22 @@ export async function POST(request: Request) {
     cut,
     request: userTurns.at(-1)?.content ?? "",
     priorRequest: userTurns.at(-2)?.content ?? "",
+    wordmark,
+    musicId,
   };
-  const direct = parseDirect(history.at(-1)?.content ?? "");
+  const sentLine = typeof payload.pendingLine === "string" ? payload.pendingLine.trim().slice(0, 400) : "";
+  const earlier = history.at(-2);
+  const pendingLine = sentLine || (earlier?.role === "assistant" ? lineInReply(earlier.content ?? "") : "");
+  const latest = history.at(-1)?.content ?? "";
+  if (pendingLine && acceptsLine(latest)) {
+    return Response.json({ reply: "The spoken line is recorded. Play the voice on its own, or play the video with it.", browser: null, preview: null, settings: false, clear: false, editing: false, replace: false, picked: null, line: pendingLine, voice: "record" });
+  }
+  const direct = parseDirect(latest);
   if (direct) {
     if ("error" in direct) return Response.json({ reply: direct.error, browser: null, preview: null });
     try {
       const effect = await runCommand(direct.name, direct.args, commandContext, "direct");
-      return Response.json({ reply: effect.reply, browser: effect.browser, preview: effect.preview, settings: effect.settings, clear: effect.clear, editing: effect.editing, replace: effect.replace, picked: effect.picked ?? null });
+      return Response.json({ reply: effect.reply, browser: effect.browser, preview: effect.preview, settings: effect.settings, clear: effect.clear, editing: effect.editing, replace: effect.replace, picked: effect.picked ?? null, line: effect.line ?? null, voice: effect.line ? "propose" : null, music: effect.music ?? null });
     } catch (error) {
       return Response.json({ error: guestMessage(error) }, { status: 502 });
     }
@@ -211,6 +228,8 @@ export async function POST(request: Request) {
   let editing = false;
   let replace = false;
   let picked: string[] | null = null;
+  let line: string | null = null;
+  let music: string | null = null;
 
   try {
     let acted = false;
@@ -221,6 +240,14 @@ export async function POST(request: Request) {
         const text = message.content?.trim() ?? "";
         const subject = subjectMention(commandContext.request) || subjectMention(commandContext.priorRequest);
         const wantsVideo = /\b(?:make|create|assemble)\b/i.test(commandContext.request) && /\b(?:video|clip|film)\b/i.test(commandContext.request);
+        if (!acted && round < 2 && asksForVoice(commandContext.request)) {
+          messages.push({ role: "assistant", content: text });
+          messages.push({
+            role: "system",
+            content: "No spoken line was proposed. Call voiceover. Pass topic for what the line is about. Pass line only when they wrote the words to say. Do not call make_video or make_cut for the spoken topic, and do not write the line yourself.",
+          });
+          continue;
+        }
         if (!acted && round < 2 && (narratesCut(text) || (wantsVideo && Boolean(subject)))) {
           messages.push({ role: "assistant", content: text });
           messages.push({
@@ -241,11 +268,15 @@ export async function POST(request: Request) {
       let showGuide = false;
       let edited = false;
       let made = false;
+      const soundReplies: string[] = [];
       for (const call of calls) {
         const effect = await runCommand(call.function.name, argumentsOf(call), commandContext, "model");
         if (effect.browser) browser = effect.browser;
         if (effect.preview) preview = effect.preview;
         if (effect.picked) picked = effect.picked;
+        if (effect.line) line = effect.line;
+        if (effect.music) music = effect.music;
+        if (call.function.name === "sound_and_text") soundReplies.push(effect.reply);
         if (effect.settings) {
           settings = true;
           reply = effect.reply;
@@ -269,18 +300,34 @@ export async function POST(request: Request) {
           const outcome = effect.forModel as { made?: boolean; error?: string };
           const needsLength = call.function.name === "make_cut" && outcome.made === false && outcome.error === "Pass the length in seconds.";
           const needsVideo = call.function.name === "make_cut" && outcome.made === false && typeof outcome.error === "string" && outcome.error.startsWith("The guest asked for a video about");
+          const needsVoice = outcome.made === false && typeof outcome.error === "string" && outcome.error.startsWith("The guest asked for a spoken line");
           const needsSubject = outcome.made === false && Boolean(outcome.error);
-          if (!needsLength && !needsVideo && !(call.function.name === "make_video" && needsSubject)) {
+          if (!needsLength && !needsVideo && !needsVoice && !(call.function.name === "make_video" && needsSubject)) {
             reply = effect.reply;
             preview = effect.preview;
             made = true;
           }
+        }
+        if (call.function.name === "show_preview") {
+          reply = effect.reply;
+          preview = effect.preview;
+          made = true;
+        }
+        if (call.function.name === "voiceover") {
+          reply = effect.reply;
+          preview = effect.preview;
+          if (effect.replace) replace = true;
+          made = true;
         }
         if (call.function.name === "commands") {
           reply = effect.reply;
           showGuide = true;
         }
         messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(effect.forModel) });
+      }
+      if (soundReplies.length) {
+        reply = soundReplies.join(" ");
+        made = true;
       }
       if (showGuide || settings || clear || edited || made) break;
     }
@@ -297,5 +344,8 @@ export async function POST(request: Request) {
     editing,
     replace,
     picked,
+    line,
+    voice: line ? "propose" : null,
+    music,
   });
 }

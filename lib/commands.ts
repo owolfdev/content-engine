@@ -8,6 +8,8 @@ import { chooseLibraryRanges, filesForClip, ingestIncoming, rangesForIds, replac
 import { lookFor } from "@/lib/note-pass";
 import { blockedSelection, selectionNote } from "@/lib/selection-note";
 import { searchPexelsAll } from "@/lib/sources/pexels";
+import { styleGuide } from "@/lib/style";
+import { asksForVoice, bannedHit, cleanLine, composeLine, lineAppearsIn, suppliedLine, voiceTopic } from "@/lib/voice-line";
 
 export type CommandContext = {
   selection: SelectedClip[];
@@ -16,6 +18,8 @@ export type CommandContext = {
   cut: Plan | null;
   request: string;
   priorRequest: string;
+  wordmark: string;
+  musicId: string;
 };
 
 export type Gallery = {
@@ -36,11 +40,13 @@ export type CommandEffect = {
   editing: boolean;
   replace: boolean;
   picked?: string[];
+  line?: string;
+  music?: string;
 };
 
 type CommandArgs = Record<string, string | number>;
 
-const commandNames = ["count_videos", "show_videos", "search_pexels", "ingest", "analyze", "make_video", "make_cut", "edit_cut", "project_settings", "clear_history", "commands"] as const;
+const commandNames = ["count_videos", "show_videos", "search_pexels", "ingest", "analyze", "make_video", "make_cut", "voiceover", "edit_cut", "sound_and_text", "show_preview", "project_settings", "clear_history", "commands"] as const;
 
 type CommandName = (typeof commandNames)[number];
 
@@ -164,6 +170,23 @@ export const tools = [
   {
     type: "function",
     function: {
+      name: "voiceover",
+      description: "Propose a spoken line for the selected clips, or for the video already on screen. Call this when the guest asks for a voiceover, VO, or narration, including when they also ask for a video from the selected clips. The app writes the line when they did not supply the words, shows it, and waits. Do not write the line yourself. Do not say it was recorded. topic is what the line is about. line is their exact words, and only when they wrote those words to be spoken. seconds is the length of a new video when they named one.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          topic: { type: "string", description: "What the line is about, such as friendship and lasting memories at a resort. Omit it when they wrote the words." },
+          line: { type: "string", description: "The exact words they wrote to be spoken. Omit it when they only named a topic." },
+          seconds: { type: "number", description: "Length of a new video in seconds, only when they named one." },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "edit_cut",
       description: "Open the editor on the video already on screen, or trim, move, remove, or add a shot. add puts selected clips that are not already in the video onto the end. Do not use this to make a new video or to search.",
       parameters: {
@@ -179,6 +202,32 @@ export const tools = [
         },
         required: ["action"],
       },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "sound_and_text",
+      description: "Turn the music on or off, choose a track, turn the subtitle or the title on the picture on or off, or change the words of the title. The subtitle is the voiceover text written on the picture; turning it off keeps the voice. The title is the big heading at the start. Change only what they named. This never changes the shots or the voice.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          music: { type: "string", enum: ["on", "off", ...styleGuide.music.map((item) => item.id)], description: "on adds music, off removes it, or a track id." },
+          subtitle: { type: "string", enum: ["on", "off"], description: "off removes the voiceover text from the picture and keeps the voice. on puts the text back." },
+          title: { type: "string", enum: ["on", "off"], description: "off removes the title heading. on puts it back. Pass only when they mention the title." },
+          heading: { type: "string", description: "New words for the title heading, exactly as they wrote them. Pass when they give the title text." },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "show_preview",
+      description: "Show the video on screen again as a fresh preview at the bottom of the chat, with every change so far. Use when they ask for the preview, to see it, or to play it.",
+      parameters: { type: "object", additionalProperties: false, properties: {}, required: [] },
     },
   },
   {
@@ -250,11 +299,20 @@ export function parseDirect(text: string): { error: string } | { name: CommandNa
   const name = match[1].toLowerCase();
   if (!isCommand(name)) return null;
   const rest = (match[2] ?? "").trim();
-  if (name === "commands" || name === "project_settings" || name === "clear_history") {
+  if (name === "commands" || name === "project_settings" || name === "clear_history" || name === "show_preview") {
     return rest ? { error: `${name} is typed on its own.` } : { name, args: {} };
   }
   if (name === "edit_cut") return parseEdit(rest);
+  if (name === "sound_and_text") {
+    const music = namedValue(rest, "music") ?? "";
+    const subtitle = namedValue(rest, "subtitle") ?? "";
+    const title = namedValue(rest, "title") ?? "";
+    const heading = namedValue(rest, "heading") ?? "";
+    if (!music && !subtitle && !title && !heading) return { error: "sound_and_text needs music, subtitle, title, or heading. For example: sound_and_text music=on subtitle=off" };
+    return { name, args: { music, subtitle, title, heading } };
+  }
   if (name === "make_video") return parseMakeVideo(rest);
+  if (name === "voiceover") return parseVoice(rest);
   if (name === "search_pexels") return parseSearch(rest);
   if (name === "ingest") return parseIngest(rest);
   if (name === "analyze") return parseAnalyze(rest);
@@ -323,7 +381,15 @@ export async function runCommand(name: string, args: CommandArgs, context: Comma
   if (name === "ingest") return ingestVideos(args, context);
   if (name === "analyze") return analyzeVideos(args, source, context);
   if (name === "make_video") return makeVideo(args, source, context);
+  if (name === "voiceover") return speakLine(args, context);
   if (name === "make_cut") {
+    if (source === "model" && asksForVoice(context.request)) {
+      return {
+        forModel: { made: false, error: "The guest asked for a spoken line. Call voiceover. Pass topic for what the line is about. Pass line only when they wrote the words to say. Do not call make_cut or make_video for the spoken topic." },
+        reply: "A spoken line can be written for this video.",
+        browser: null, preview: null, settings: false, clear: false, editing: false, replace: false,
+      };
+    }
     if (source === "model") {
       const subject = wantedSubject(context);
       if (subject) {
@@ -336,7 +402,9 @@ export async function runCommand(name: string, args: CommandArgs, context: Comma
         };
       }
     }
-    const asked = Number(args.seconds);
+    const stated = statedSeconds(context.request);
+    const fallback = context.cut?.duration ?? defaultCutSeconds;
+    const asked = source === "model" && stated === null ? fallback : Number(args.seconds);
     if (!Number.isFinite(asked) || asked <= 0) {
       return { forModel: { made: false, error: "Pass the length in seconds." }, reply: "A length in seconds is needed.", browser: null, preview: null, settings: false, clear: false, editing: false, replace: false };
     }
@@ -360,14 +428,38 @@ export async function runCommand(name: string, args: CommandArgs, context: Comma
       return { forModel: { made: false, error: reply, missing: found.missing, unanalyzed: found.unanalyzed }, reply, browser: null, preview: null, settings: false, clear: false, editing: false, replace: false };
     }
     const preview = await cutFromRanges(found.ranges, seconds, title || context.latestQuery);
+    const dropsVoice = /\b(?:no|without|drop|remove|lose)\b[^.]{0,20}\b(?:vo|voice|voiceover|voice over|narration)\b/i.test(context.request);
+    const carried = context.cut && context.cut.spokenLine.trim() && !dropsVoice;
+    if (context.cut) {
+      preview.hideTitle = context.cut.hideTitle;
+      preview.showSubtitle = context.cut.showSubtitle;
+      if (carried) preview.spokenLine = context.cut.spokenLine;
+    }
     const length = Number.isInteger(preview.duration) ? String(preview.duration) : preview.duration.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
     const trimmed = context.selection.length > selectionLimit ? ` The first ${selectionLimit} selected clips are in it.` : "";
     const skipped = selectionNote(found);
     const capped = asked > maxCutSeconds ? " Ten minutes is the longest video, so this one is ten minutes." : "";
-    const reply = `Here is a ${length} second video from the selected clips.${trimmed}${skipped ? ` ${skipped}` : ""}${capped}`;
+    const voiceNote = carried ? ` The voiceover is on it${preview.showSubtitle ? ", with the subtitle" : ""}.` : "";
+    const reply = `Here is a ${length} second video from the selected clips.${trimmed}${skipped ? ` ${skipped}` : ""}${capped}${voiceNote}`;
     return { forModel: { made: true, seconds: preview.duration, clips: preview.clips.length, title: preview.title, missing: found.missing, unanalyzed: found.unanalyzed }, reply, browser: null, preview, settings: false, clear: false, editing: false, replace: false };
   }
-  if (name === "edit_cut") return editCut(args, context);
+  if (name === "edit_cut") {
+    if (source === "model" && asksForSoundOrText(context.request)) {
+      return {
+        forModel: { error: "The guest asked about music or the words on the picture. Call sound_and_text. Do not trim, move, or remove shots." },
+        reply: "That is a change to the sound or the words.",
+        browser: null, preview: null, settings: false, clear: false, editing: false, replace: false,
+      };
+    }
+    return editCut(args, context);
+  }
+  if (name === "sound_and_text") return soundAndText(args, context);
+  if (name === "show_preview") {
+    if (!context.cut) {
+      return { forModel: { error: "No video is on screen." }, reply: "Make a video first.", browser: null, preview: null, settings: false, clear: false, editing: false, replace: false };
+    }
+    return { forModel: { shown: true }, reply: "Here is the preview.", browser: null, preview: context.cut, settings: false, clear: false, editing: false, replace: false };
+  }
   return { forModel: { error: "That action is not available." }, reply: "That action is not available.", browser: null, preview: null, settings: false, clear: false, editing: false, replace: false };
 }
 
@@ -725,6 +817,13 @@ async function analyzeVideos(args: CommandArgs, source: "model" | "direct", cont
 }
 
 async function makeVideo(args: CommandArgs, source: "model" | "direct", context: CommandContext): Promise<CommandEffect> {
+  if (source === "model" && asksForVoice(context.request)) {
+    return {
+      forModel: { made: false, error: "The guest asked for a spoken line. Call voiceover. Pass topic for what the line is about. Pass line only when they wrote the words to say. Do not call make_cut or make_video for the spoken topic." },
+      reply: "A spoken line can be written for this video.",
+      browser: null, preview: null, settings: false, clear: false, editing: false, replace: false,
+    };
+  }
   const raw = typeof args.query === "string" ? args.query : "";
   const named = source === "model" ? subjectMention(context.request) : "";
   const typed = source === "model" ? subjectQuery(raw) : raw.trim();
@@ -878,6 +977,108 @@ function numberArg(value: string | number | null | undefined) {
   return Number.isFinite(parsed) ? parsed : Number.NaN;
 }
 
+function parseVoice(rest: string): { name: "voiceover"; args: CommandArgs } {
+  const args: CommandArgs = {};
+  const line = namedValue(rest, "line");
+  const topic = namedValue(rest, "topic");
+  const seconds = Number(namedValue(rest, "seconds"));
+  if (line) args.line = line.slice(0, 400);
+  if (topic) args.topic = topic.slice(0, 160);
+  if (Number.isFinite(seconds) && seconds > 0) args.seconds = seconds;
+  if (!line && !topic) {
+    const body = rest
+      .replace(/(?:^|\s)(?:line|topic)=(?:"[^"]*"|\S+)/gi, "")
+      .replace(/(?:^|\s)seconds=(?:"[^"]*"|\S+)/gi, "")
+      .trim();
+    const about = body.replace(/^about\s+/i, "").trim();
+    const words = about.split(/\s+/).filter(Boolean);
+    if (about && (/^about\s+/i.test(body) || words.length <= 12)) args.topic = about.slice(0, 160);
+    else if (about) args.line = about.slice(0, 400);
+  }
+  return { name: "voiceover", args };
+}
+
+function usesSelection(text: string, hasCut: boolean) {
+  if (/\b(?:from (?:these|the selected|my selected|this selection|the selection)|selected (?:clips|videos)|these (?:clips|videos))\b/i.test(text)) return true;
+  if (/\b(?:make|create|assemble)\b/i.test(text) && /\b(?:video|clip|film)\b/i.test(text)) return true;
+  return !hasCut;
+}
+
+function spokenLength(seconds: number) {
+  return Number.isInteger(seconds) ? String(seconds) : seconds.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+}
+
+async function speakLine(args: CommandArgs, context: CommandContext): Promise<CommandEffect> {
+  const fresh = usesSelection(context.request, Boolean(context.cut));
+  const written = suppliedLine(context.request) || suppliedLine(context.priorRequest);
+  const argLine = cleanLine(typeof args.line === "string" ? args.line : "");
+  const currentTopic = voiceTopic(context.request);
+  const priorTopic = voiceTopic(context.priorRequest);
+  const argTopic = typeof args.topic === "string" ? args.topic.trim() : "";
+  const flat = (value: string) => value.toLocaleLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const sameTopic = [currentTopic, priorTopic, argTopic].some((item) => item && flat(argLine) === flat(item));
+  const guestText = `${context.request}\n${context.priorRequest}`;
+  const exact = written || (argLine && lineAppearsIn(argLine, guestText) && !sameTopic ? argLine : "");
+  const topic = currentTopic || argTopic || priorTopic || (!exact ? argLine : "");
+  const fail = (reply: string, preview: Plan | null = null): CommandEffect => ({
+    forModel: { proposed: false, error: reply },
+    reply,
+    browser: null,
+    preview,
+    settings: false,
+    clear: false,
+    editing: false,
+    replace: false,
+  });
+
+  let preview: Plan | null = null;
+  let note = "";
+  if (fresh || !context.cut) {
+    if (!context.selection.length) return fail("Select a few clips first.");
+    const stated = statedSeconds(context.request) ?? statedSeconds(context.priorRequest);
+    const asked = stated ?? (Number(args.seconds) > 0 ? Number(args.seconds) : defaultCutSeconds);
+    if (!Number.isFinite(asked) || asked <= 0) return fail("A length in seconds is needed.");
+    const found = rangesForIds(context.selection.map((clip) => clip.id).slice(0, selectionLimit));
+    if (!found.ranges.length) return fail(blockedSelection(found));
+    const seconds = Math.min(maxCutSeconds, Math.round(asked * 100) / 100);
+    preview = await cutFromRanges(found.ranges, seconds, topic || context.latestQuery || "Video");
+    const trimmed = context.selection.length > selectionLimit ? ` The first ${selectionLimit} selected clips are in it.` : "";
+    const skipped = selectionNote(found);
+    const capped = asked > maxCutSeconds ? " Ten minutes is the longest video, so this one is ten minutes." : "";
+    note = `${trimmed}${skipped ? ` ${skipped}` : ""}${capped}`;
+  } else {
+    preview = { ...context.cut, spokenLine: "" };
+  }
+
+  if (!exact && !topic) return fail("Say what the spoken line is about.", fresh ? preview : null);
+  let spoken = exact;
+  if (!spoken) {
+    try {
+      spoken = await composeLine({ topic, seconds: preview.duration, wordmark: context.wordmark, banned: styleGuide.bannedLines });
+    } catch {
+      return fail("The spoken line could not be written. Try again in a moment.", fresh ? preview : null);
+    }
+  } else if (spoken.length > 400) {
+    return fail(`That line is ${spoken.length} characters. The limit is 400.`, fresh ? preview : null);
+  }
+  const banned = bannedHit(spoken, styleGuide.bannedLines);
+  if (banned) return fail(`“${banned}” is not used for this brand.`, fresh ? preview : null);
+
+  const opening = fresh ? `Here is a ${spokenLength(preview.duration)} second video from the selected clips.${note}` : "";
+  const reply = `${opening}${opening ? "\n\n" : ""}Spoken line: “${spoken}”\n\nRecord it below, or say yes.`;
+  return {
+    forModel: { proposed: true, line: spoken, seconds: preview.duration },
+    reply,
+    browser: null,
+    preview,
+    settings: false,
+    clear: false,
+    editing: false,
+    replace: !fresh && Boolean(context.cut),
+    line: spoken,
+  };
+}
+
 function parseEdit(rest: string): { error: string } | { name: "edit_cut"; args: CommandArgs } {
   if (!rest) return { name: "edit_cut", args: { action: "open" } };
   const action = (namedValue(rest, "action") ?? rest.split(/\s+/)[0] ?? "").toLowerCase();
@@ -956,4 +1157,78 @@ function editCut(args: CommandArgs, context: CommandContext): CommandEffect {
     return { ...idle(reply, { preview: result.plan }), forModel: { trimmed: index + 1, seconds: shotLength(after) } };
   }
   return idle("The editor can open, trim, move, remove, or add a clip.", { error: "action must be open, trim, move, remove, or add." });
+}
+
+function cleanHeading(raw: string) {
+  return raw.replace(/\s+/g, " ").trim().replace(/^["“”']+|["“”']+$/g, "").trim().slice(0, 80);
+}
+
+function asksForSoundOrText(request: string) {
+  const sound = /\b(?:music|soundtrack|song|track|subtitles?|captions?|titles?|text|words on)\b/i.test(request);
+  const shots = /\b(?:clips?|shots?|scenes?)\b/i.test(request);
+  return sound && !shots;
+}
+
+function soundAndText(args: CommandArgs, context: CommandContext): CommandEffect {
+  const musicArg = String(args.music ?? "").trim().toLowerCase();
+  const subtitleArg = String(args.subtitle ?? "").trim().toLowerCase();
+  const titleArg = String(args.title ?? "").trim().toLowerCase();
+  const wantsSubtitle = subtitleArg === "on" || subtitleArg === "off";
+  const heading = cleanHeading(String(args.heading ?? ""));
+  const wantsTitle = titleArg === "on" || titleArg === "off" || Boolean(heading);
+  const parts: string[] = [];
+  let music: string | undefined;
+  if (musicArg === "off" || musicArg === "none") {
+    music = "none";
+    parts.push("The music is off.");
+  } else if (musicArg) {
+    const chosen =
+      styleGuide.music.find((item) => item.id === musicArg) ??
+      styleGuide.music.find((item) => item.id === context.musicId) ??
+      styleGuide.music[0];
+    if (chosen) {
+      music = chosen.id;
+      parts.push(`The music is ${chosen.title}.`);
+    }
+  }
+  let preview: Plan | null = null;
+  if (wantsSubtitle || wantsTitle) {
+    if (!context.cut) {
+      parts.push("Make a video first, then the words can change.");
+    } else {
+      preview = { ...context.cut };
+      if (wantsSubtitle) {
+        preview.showSubtitle = subtitleArg === "on";
+        const voiced = Boolean(context.cut.spokenLine.trim());
+        if (subtitleArg === "off") parts.push(voiced ? "The subtitle is off. The voice stays." : "The subtitle is off.");
+        else parts.push("The subtitle is on the picture.");
+      }
+      if (heading) {
+        preview.title = heading;
+        preview.hideTitle = false;
+        parts.push(`The title is now “${heading}”.`);
+      } else if (wantsTitle) {
+        preview.hideTitle = titleArg === "off";
+        parts.push(titleArg === "off" ? "The title is off." : "The title is on.");
+      }
+    }
+  }
+  if (!parts.length) {
+    return {
+      forModel: { error: "Pass music as on, off, or a track, or subtitle or title as on or off." },
+      reply: "Say whether the music or the words should change.",
+      browser: null, preview: null, settings: false, clear: false, editing: false, replace: false,
+    };
+  }
+  return {
+    forModel: { music: music ?? "unchanged", subtitle: subtitleArg || "unchanged", title: titleArg || "unchanged", voice: "unchanged" },
+    reply: parts.join(" "),
+    browser: null,
+    preview,
+    settings: false,
+    clear: false,
+    editing: Boolean(preview),
+    replace: Boolean(preview),
+    music,
+  };
 }

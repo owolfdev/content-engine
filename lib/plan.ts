@@ -76,6 +76,8 @@ export type Plan = {
   notes: string[];
   needsModel: boolean;
   graphics?: PlanGraphics;
+  showSubtitle?: boolean;
+  hideTitle?: boolean;
 };
 
 export type RequestReading = {

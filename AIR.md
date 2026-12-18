@@ -28,7 +28,7 @@ On 24 November 2026 Access had not been created and the tunnel process was not r
 
 Read `AGENTS.md` before changing product behavior. This file is the Air, the tunnel, and Cloudflare. `AGENTS.md` wins when this file disagrees about how the app works.
 
-The front page is `/`. The older storyboard is `/studio`. The chat does not record a voiceover. The button on a preview is "Download video". It writes an MP4 on the computer serving the page. The file is named from the property, or `video.mp4` when the property is empty. A chat cut is the length the guest asked for, up to 10 minutes, not an 8–30 second range.
+The front page is `/`. The older storyboard is `/studio`. The chat can propose a spoken line and, after a yes, record it on the preview. The button on a preview is "Download video". It writes an MP4 on the computer serving the page. The file is named from the property, or `video.mp4` when the property is empty. A chat cut is the length the guest asked for, up to 10 minutes, not an 8–30 second range.
 
 ## The task now
 
@@ -94,7 +94,7 @@ Clip paths in a render must start with `/library/` or `/brand/` and must not con
 
 ## Chat behavior worth keeping
 
-Ordinary language is interpreted into one command. The commands are `count_videos`, `show_videos`, `make_cut`, `edit_cut`, `project_settings`, `clear_history`, and `commands`. The current rules for those commands, the gallery, the editor, and the brand are in `AGENTS.md`. When the guest asks which commands exist, the reply is the text in `COMMANDS.md`.
+Ordinary language is interpreted into one command. The commands are `count_videos`, `show_videos`, `make_cut`, `voiceover`, `edit_cut`, `sound_and_text`, `show_preview`, `project_settings`, `clear_history`, and `commands`. The current rules for those commands, the gallery, the editor, and the brand are in `AGENTS.md`. When the guest asks which commands exist, the reply is the text in `COMMANDS.md`.
 
 The gallery search box starts with the model’s phrase. Editing it searches again and keeps the selection. Selected clips stay in the strip under the grid, including after a new search or another page. The prompt takes the cursor again after each reply.
 

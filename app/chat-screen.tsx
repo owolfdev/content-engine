@@ -9,6 +9,7 @@ import type { ChatClip, ChatMessage, SelectedClip } from "@/lib/chat";
 import { appendRanges } from "@/lib/edit-cut";
 import type { Plan } from "@/lib/plan";
 import { defaultSession, styleGuide, type StyleSession } from "@/lib/style";
+import { loadVoice } from "@/app/voice-memory";
 
 const storageKey = "content-engine-chat";
 
@@ -32,6 +33,8 @@ function nextStep(messages: ChatMessage[]) {
       previewAfterBrowser = true;
     }
   }
+  const pending = [...messages].reverse().find((message) => message.kind === "preview" && message.proposedLine && !message.plan.spokenLine.trim());
+  if (pending) return "Record the spoken line, or ask for different words.";
   if (previewAfterBrowser) return "Ask for a change, edit the video, or download it.";
   if (sawBrowser && browserSelected > 0) return "Ask for a short cut from the selected clips.";
   if (sawBrowser) return "Select clips, or ask for another search.";
@@ -164,12 +167,12 @@ export function ChatScreen({ titleFont, bodyFont }: { titleFont: string; bodyFon
     );
   }
 
-  async function send() {
-    const text = draft.trim();
+  async function send(typed?: string) {
+    const text = (typed ?? draft).trim();
     if (!text || busy) return;
     const history = [...messages, { id: crypto.randomUUID(), role: "user" as const, kind: "text" as const, text }];
     setMessages(history);
-    setDraft("");
+    if (typed === undefined) setDraft("");
     setBusy(true);
     const browser = [...history].reverse().find((message) => message.kind === "browser");
     const openCut = [...history].reverse().find((message) => message.kind === "preview" && message.editing);
@@ -177,6 +180,8 @@ export function ChatScreen({ titleFont, bodyFont }: { titleFont: string; bodyFon
     const cutMessage = openCut ?? latestCut;
     const cut = cutMessage?.kind === "preview" ? cutMessage.plan : null;
     const cutId = cutMessage?.id ?? "";
+    const voiceMessage = [...history].reverse().find((message) => message.kind === "preview" && message.proposedLine && !message.plan.spokenLine.trim());
+    const voiceId = voiceMessage?.kind === "preview" ? voiceMessage.id : "";
     const clipRecord = (clip: ChatClip): SelectedClip => ({ id: clip.id, link: clip.link, author: clip.author, sourcePage: clip.sourcePage, duration: clip.duration, image: clip.image });
     const selection: SelectedClip[] = browser
       ? browser.selected.flatMap((id) => {
@@ -205,6 +210,8 @@ export function ChatScreen({ titleFont, bodyFont }: { titleFont: string; bodyFon
           latestQuery: browser?.query ?? "",
           cut,
           wordmark: session?.wordmark ?? "",
+          musicId: session?.musicId ?? "none",
+          pendingLine: voiceMessage?.kind === "preview" ? voiceMessage.proposedLine ?? "" : "",
         }),
       });
       const data = (await response.json()) as {
@@ -217,12 +224,24 @@ export function ChatScreen({ titleFont, bodyFont }: { titleFont: string; bodyFon
         editing?: boolean;
         replace?: boolean;
         picked?: string[];
+        line?: string | null;
+        voice?: "propose" | "record" | null;
+        music?: string | null;
       };
+      if (response.ok && data.music) updateSession({ ...(session ?? defaultSession(styleGuide)), musicId: data.music });
+      let voiceError = "";
+      if (response.ok && data.voice === "record" && data.line) {
+        try {
+          await loadVoice(data.line);
+        } catch (error) {
+          voiceError = error instanceof Error ? error.message : "The spoken line could not be recorded.";
+        }
+      }
       if (response.ok && data.clear) {
         clearHistory();
         return;
       }
-      const reply = data.reply || data.error || "The reply did not come back.";
+      const reply = voiceError || data.reply || data.error || "The reply did not come back.";
       const added: ChatMessage[] = [{ id: crypto.randomUUID(), role: "assistant", kind: "text", text: reply }];
       if (response.ok && data.browser) {
         const previous = [...history].reverse().find((message) => message.kind === "browser");
@@ -249,17 +268,44 @@ export function ChatScreen({ titleFont, bodyFont }: { titleFont: string; bodyFon
         added.push({ id: crypto.randomUUID(), role: "assistant", kind: "settings" });
       }
       if (response.ok && data.preview && !data.replace) {
-        added.push({ id: crypto.randomUUID(), role: "assistant", kind: "preview", plan: data.preview });
+        added.push({
+          id: crypto.randomUUID(),
+          role: "assistant",
+          kind: "preview",
+          plan: data.preview,
+          proposedLine: data.voice === "propose" && data.line ? data.line : undefined,
+        });
+      }
+      const recorded = response.ok && data.voice === "record" && Boolean(data.line) && !voiceError;
+      const voiceSource = voiceMessage ?? latestCut;
+      if (recorded && data.line && voiceSource?.kind === "preview") {
+        added.push({
+          id: crypto.randomUUID(),
+          role: "assistant",
+          kind: "preview",
+          plan: { ...voiceSource.plan, spokenLine: data.line },
+        });
       }
       setMessages((current) => {
         const revised = data.replace
           ? current.map((message) => {
               if (message.kind !== "preview" || message.id !== cutId) return message;
               if (!data.preview) return { ...message, editing: true };
-              return { ...message, editing: data.editing ?? true, prior: message.plan, plan: data.preview };
+              return {
+                ...message,
+                editing: data.editing ?? true,
+                prior: data.voice === "propose" ? message.prior : message.plan,
+                plan: data.preview,
+                proposedLine: data.voice === "propose" && data.line ? data.line : message.proposedLine,
+              };
             })
           : current;
-        const next = [...revised, ...added];
+        const voiced = recorded
+          ? revised.map((message) => (message.kind === "preview" && message.id === voiceId ? { ...message, proposedLine: undefined, editing: false } : message))
+          : revised;
+        const freshCard = added.some((message) => message.kind === "preview");
+        const settled = freshCard ? voiced.map((message) => (message.kind === "preview" && message.editing ? { ...message, editing: false } : message)) : voiced;
+        const next = [...settled, ...added];
         if (!data.picked?.length) return next;
         let index = -1;
         for (let cursor = next.length - 1; cursor >= 0; cursor -= 1) {
@@ -330,6 +376,9 @@ export function ChatScreen({ titleFont, bodyFont }: { titleFont: string; bodyFon
               <ChatPreviewView
                 key={message.id}
                 plan={message.plan}
+                proposedLine={message.proposedLine}
+                busy={busy}
+                onRecord={() => void send("yes")}
                 editing={message.editing}
                 canUndo={Boolean(message.prior)}
                 titleFont={titleFont}

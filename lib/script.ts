@@ -120,6 +120,7 @@ export function assembleStoryboard(script: Script, shots: ChosenShot[]): Plan {
     duration,
     title: script.title,
     spokenLine: script.spokenLine,
+    showSubtitle: true,
     musicId: script.musicId,
     clips: clips.map((shot) => ({
       id: shot.id,

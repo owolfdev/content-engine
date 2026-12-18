@@ -66,6 +66,7 @@ export async function cutFromRanges(ranges: LibraryRange[], seconds: number, que
     seconds: shot.seconds,
   }));
   const plan = assembleStoryboard(script, shots);
+  plan.showSubtitle = false;
   plan.source = "library";
   plan.clips = plan.clips.map((clip, index) => {
     const range = chosen[index];

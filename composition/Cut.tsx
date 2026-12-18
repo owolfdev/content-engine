@@ -137,7 +137,7 @@ export function Cut({
             {wordmark}
           </p>
         ) : null}
-        <h1
+        {title ? <h1
           style={{
             margin: "0.2em 0 0",
             color: titleColor,
@@ -149,7 +149,7 @@ export function Cut({
           }}
         >
           {title}
-        </h1>
+        </h1> : null}
       </div>
 
       {spokenLine ? (

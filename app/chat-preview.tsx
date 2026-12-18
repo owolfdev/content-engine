@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { ClipStrip } from "@/app/clip-editor";
 import { CutPreview } from "@/app/cut-preview";
 import { LocalRender } from "@/app/local-render";
+import { loadVoice, savedVoice } from "@/app/voice-memory";
 import type { Plan, PlanShape } from "@/lib/plan";
 import { sessionTrack, styleGuide, type StyleSession } from "@/lib/style";
 
@@ -17,6 +18,9 @@ function stamp(seconds: number) {
 
 export function ChatPreviewView({
   plan,
+  proposedLine,
+  busy = false,
+  onRecord,
   editing = false,
   canUndo = false,
   titleFont,
@@ -27,6 +31,9 @@ export function ChatPreviewView({
   onChange,
 }: {
   plan: Plan;
+  proposedLine?: string;
+  busy?: boolean;
+  onRecord?: () => void;
   editing?: boolean;
   canUndo?: boolean;
   titleFont: string;
@@ -47,9 +54,29 @@ export function ChatPreviewView({
   const [played, setPlayed] = useState(0);
   const [cue, setCue] = useState<{ at: number; id: number } | null>(null);
   const [shape, setShape] = useState<PlanShape>(plan.shape);
+  const [voiceTick, setVoiceTick] = useState(0);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
   useEffect(() => {
     setShape(plan.shape);
   }, [plan.request, plan.shape]);
+  useEffect(() => {
+    const line = plan.spokenLine.trim();
+    if (!line || savedVoice(line)) return;
+    let live = true;
+    setVoiceError(null);
+    loadVoice(line)
+      .then(() => {
+        if (live) setVoiceTick((value) => value + 1);
+      })
+      .catch((error: unknown) => {
+        if (live) setVoiceError(error instanceof Error ? error.message : "The spoken line could not be recorded.");
+      });
+    return () => {
+      live = false;
+    };
+  }, [plan.spokenLine]);
+  const spoken = plan.spokenLine.trim();
+  const take = spoken ? savedVoice(spoken) : null;
   const preset = styleGuide.presets.find((item) => item.id === session.presetId) ?? styleGuide.presets[0];
   const branded = {
     ...plan,
@@ -71,7 +98,30 @@ export function ChatPreviewView({
       <p className="text-sm text-zinc-700">
         {plan.title}. {rows.length} clip{rows.length === 1 ? "" : "s"}, {stamp(cursor)}.
       </p>
-      <CutPreview plan={branded} titleFont={titleFont} bodyFont={bodyFont} quick jump={cue} onClip={setActive} onPlayhead={setPlayed} onShape={setShape} />
+      {spoken ? (
+        <div className="flex flex-col gap-2">
+          <p className="text-sm text-zinc-700">Spoken line: “{spoken}”</p>
+          {take ? (
+            <div className="flex items-center gap-2 text-sm text-zinc-600">
+              <span>Voice only</span>
+              <audio controls src={take.url} className="h-8" />
+            </div>
+          ) : voiceError ? null : (
+            <p className="text-sm text-zinc-500">Loading the voice…</p>
+          )}
+        </div>
+      ) : proposedLine ? (
+        <div className="flex flex-col gap-2">
+          <p className="text-sm text-zinc-700">Spoken line: “{proposedLine}”</p>
+          {onRecord ? (
+            <button type="button" className="w-fit rounded border border-zinc-300 px-3 py-1 text-sm disabled:opacity-50" disabled={busy} onClick={onRecord}>
+              Record the spoken line
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {voiceError ? <p className="text-sm text-zinc-500">{voiceError}</p> : null}
+      <CutPreview key={voiceTick} plan={branded} titleFont={titleFont} bodyFont={bodyFont} quick jump={cue} onClip={setActive} onPlayhead={setPlayed} onShape={setShape} />
       <div className="flex items-center gap-2">
         <button type="button" className="rounded border border-zinc-300 px-3 py-1 text-sm" onClick={() => onEdit(!editing)}>
           {editing ? "Done" : "Edit"}

@@ -16,7 +16,7 @@ export function LocalRender({ plan }: { plan: Plan }) {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<RenderProgress | null>(null);
   const fileRef = useRef<Blob | null>(null);
-  const signature = `${plan.shape}|${plan.clips.map((clip) => `${clip.id}:${clip.start}:${clip.end}`).join("|")}`;
+  const signature = `${plan.shape}|${plan.spokenLine}|${plan.clips.map((clip) => `${clip.id}:${clip.start}:${clip.end}`).join("|")}`;
 
   useEffect(() => {
     fileRef.current = null;
@@ -84,10 +84,14 @@ export function LocalRender({ plan }: { plan: Plan }) {
         setMessage(error);
         return;
       }
+      const voice = response.headers.get("x-render-voice");
+      if (plan.spokenLine.trim() && voice !== "saved-take") {
+        setMessage("The spoken line is not in this video. Play the preview, then download it again.");
+        return;
+      }
       const blob = await response.blob();
       fileRef.current = blob;
       saveBlob(blob);
-      const voice = response.headers.get("x-render-voice");
       setMessage(voice === "saved-take" ? `Downloaded ${fileName}, with the saved voice take.` : `Downloaded ${fileName}.`);
     } catch {
       setMessage("The video could not be made.");

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { copyFileSync, lstatSync, linkSync, mkdirSync, unlinkSync } from "node:fs";
-import { readFile, unlink, writeFile } from "node:fs/promises";
+import { readFile, stat, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { connection } from "next/server";
@@ -8,6 +8,7 @@ import { clipFile } from "@/lib/library";
 import type { Plan } from "@/lib/plan";
 import { saveMaster } from "@/lib/sources/pexels";
 import { videoFileName } from "@/lib/style";
+import { voiceTake } from "@/lib/voice-file";
 
 // Local only. Remotion's Chrome closes when this runs inside the Next.js server,
 // so the route hands the plan to a separate process. A deployed site needs a different path.
@@ -191,6 +192,21 @@ export async function POST(request: Request) {
   }
   if (plan.clips.some((clip) => !allowedFile(clip.file))) {
     return Response.json({ error: "One of the clips could not be used." }, { status: 400 });
+  }
+  const spoken = typeof plan.spokenLine === "string" ? plan.spokenLine.trim() : "";
+  if (spoken) {
+    if (!process.env.ELEVENLABS_VOICE_ID) {
+      return Response.json({ error: "Voice is unavailable right now." }, { status: 503 });
+    }
+    try {
+      const info = await stat(voiceTake(spoken).file);
+      if (info.size < 500) throw new Error("small");
+    } catch {
+      return Response.json(
+        { error: "The spoken line is not ready yet. Play the preview, then download the video." },
+        { status: 409 },
+      );
+    }
   }
 
   rendering = true;

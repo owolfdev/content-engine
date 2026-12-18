@@ -46,6 +46,7 @@ export type ChatPreview = {
   plan: Plan;
   editing?: boolean;
   prior?: Plan;
+  proposedLine?: string;
 };
 
 export type ChatSettings = {

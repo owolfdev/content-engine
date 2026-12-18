@@ -39,6 +39,11 @@ Makes a video from the clips you have selected, when those clips are already in 
 The length is whatever you ask for, up to 10 minutes. Every ready clip is used, up to 60.
 make_cut 12
 
+voiceover
+Writes a spoken line for the selected clips, or for the video already on screen. The line is shown first. Record it, or say yes. The recorded version appears as a new video with the voice, and the voice can be played on its own. A line you write is used as written.
+voiceover about friendship and lasting memories
+voiceover line="Friends return to this shore."
+
 edit_cut
 Opens the editor on the current video. A shot can be trimmed, moved, or removed from here too. Selected clips that are not already in the video can be added to the end.
 edit_cut
@@ -46,6 +51,19 @@ edit_cut trim clip=2 edge=end by=-0.5
 edit_cut move from=3 to=1
 edit_cut remove clip=2
 edit_cut add
+
+sound_and_text
+Turns the music on or off, or picks a track. Puts the subtitle (the voiceover text) on the picture, or takes it off while the voice stays. There is no subtitle unless you ask. The title can be taken off or put back. The shots stay as they are.
+sound_and_text music=on
+sound_and_text subtitle=on
+sound_and_text title=off
+sound_and_text heading="Sun-filled days by the beach"
+
+show_preview
+Shows the current video again as a fresh preview, with every change so far.
+show_preview
+sound_and_text music=wallpaper
+sound_and_text music=off
 
 project_settings
 Opens the project settings: the property name, logo, where the logo sits, type, and theme.

@@ -81,6 +81,7 @@ export async function compileScript(script: Script): Promise<Plan> {
     duration: duration || script.duration,
     title: script.title.trim(),
     spokenLine: script.spokenLine.trim(),
+    showSubtitle: true,
     musicId: script.musicId,
     clips,
     notes,

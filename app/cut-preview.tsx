@@ -91,8 +91,8 @@ export function CutPreview({
         durationInFrames: frames[index] ?? 1,
         trimBefore: Math.max(0, Math.round((clip.start || 0) * rate)),
       })),
-      title: plan.title,
-      spokenLine: plan.spokenLine,
+      title: plan.hideTitle ? "" : plan.title,
+      spokenLine: plan.showSubtitle ? plan.spokenLine : "",
       wordmark: plan.graphics?.wordmark ?? styleGuide.name,
       logo: plan.graphics?.logo ?? styleGuide.logo,
       logoPlace: plan.graphics?.logoPlace || "top-left",
@@ -109,7 +109,7 @@ export function CutPreview({
       width: size.width,
       height: size.height,
     }),
-    [bodyFont, frames, music?.file, plan.clips, plan.graphics, plan.spokenLine, plan.title, preset.colors.accent, preset.colors.background, preset.colors.title, rate, recording, titleFont],
+    [bodyFont, frames, music?.file, plan.clips, plan.graphics, plan.showSubtitle, plan.hideTitle, plan.spokenLine, plan.title, preset.colors.accent, preset.colors.background, preset.colors.title, rate, recording, titleFont],
   );
 
   const displayWidth = shape === "9:16" ? 280 : shape === "1:1" ? 420 : 720;
@@ -141,11 +141,19 @@ export function CutPreview({
         <InstantCut
           clips={plan.clips}
           music={music?.file ?? null}
+          voice={recording?.url ?? null}
+          voiceSeconds={recording?.seconds ?? 0}
           shape={shape}
           width={displayWidth}
           wordmark={plan.graphics?.wordmark ?? styleGuide.name}
           logo={plan.graphics?.logo ?? styleGuide.logo}
           logoPlace={plan.graphics?.logoPlace || "top-left"}
+          title={plan.hideTitle ? "" : plan.title}
+          subtitle={plan.showSubtitle ? plan.spokenLine : ""}
+          titleFamily={plan.graphics?.titleFont === "body" ? bodyFont : titleFont}
+          bodyFamily={bodyFont}
+          titleColor={plan.graphics?.titleColor || preset.colors.title}
+          accent={plan.graphics?.accent || preset.colors.accent}
           jump={jump}
           onClip={onClip}
           onPlayhead={onPlayhead}
@@ -167,7 +175,7 @@ export function CutPreview({
       <p className="text-zinc-500">
         {seconds.toFixed(0)} seconds. The picture fills the frame.
         {quick ? " This plays now. Download video makes the full-size file." : ""}
-        {recording ? " The music dips while the voice speaks." : ""}
+        {recording && music ? " The music dips while the voice speaks." : ""}
       </p>
     </div>
   );
@@ -183,22 +191,38 @@ function clock(seconds: number) {
 function InstantCut({
   clips,
   music,
+  voice,
+  voiceSeconds,
   shape,
   width,
   wordmark,
   logo,
   logoPlace,
+  title,
+  subtitle,
+  titleFamily,
+  bodyFamily,
+  titleColor,
+  accent,
   jump = null,
   onClip,
   onPlayhead,
 }: {
   clips: PlanClip[];
   music: string | null;
+  voice: string | null;
+  voiceSeconds: number;
   shape: PlanShape;
   width: number;
   wordmark: string;
   logo: string;
   logoPlace: "top-left" | "top-right" | "bottom-left" | "bottom-right";
+  title: string;
+  subtitle: string;
+  titleFamily: string;
+  bodyFamily: string;
+  titleColor: string;
+  accent: string;
   jump?: { at: number; id: number } | null;
   onClip?: (index: number) => void;
   onPlayhead?: (seconds: number) => void;
@@ -208,12 +232,13 @@ function InstantCut({
   const brief = spans.some((span) => span < 0.25);
   const [index, setIndex] = useState(0);
   const [offset, setOffset] = useState(0);
-  const [playing, setPlaying] = useState(true);
+  const [playing, setPlaying] = useState(false);
   const [proxies, setProxies] = useState<Record<string, string>>({});
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const voiceRef = useRef<HTMLAudioElement>(null);
   const seekRef = useRef<number | null>(null);
-  const playingRef = useRef(true);
+  const playingRef = useRef(false);
   const playhead = useRef(0);
   const spansRef = useRef(spans);
   spansRef.current = spans;
@@ -224,6 +249,30 @@ function InstantCut({
   onClipRef.current = onClip;
   const onPlayheadRef = useRef(onPlayhead);
   onPlayheadRef.current = onPlayhead;
+  function mix(at: number) {
+    const bed = audioRef.current;
+    const speech = voiceRef.current;
+    if (bed) bed.volume = voice && at < voiceSeconds - 0.05 ? 0.12 : 1;
+    if (bed && Math.abs(bed.currentTime - at) > 0.3) bed.currentTime = at;
+    if (!speech) return;
+    if (at >= voiceSeconds) {
+      speech.pause();
+      return;
+    }
+    if (Math.abs(speech.currentTime - at) > 0.3) speech.currentTime = at;
+    if (speech.paused && playingRef.current) void speech.play().catch(() => undefined);
+  }
+
+  function playAudio() {
+    void audioRef.current?.play().catch(() => undefined);
+    if (voice && playhead.current < voiceSeconds) void voiceRef.current?.play().catch(() => undefined);
+  }
+
+  function pauseAudio() {
+    audioRef.current?.pause();
+    voiceRef.current?.pause();
+  }
+
   const clip = clips[index];
   const src = (clip && proxies[clip.id]) || clip?.stream || clip?.file || "";
   const ratio = shape === "9:16" ? "9 / 16" : shape === "1:1" ? "1 / 1" : "16 / 9";
@@ -283,12 +332,12 @@ function InstantCut({
         seekRef.current = 0;
         return next;
       });
-      if (audioRef.current && Math.abs(audioRef.current.currentTime - at) > 0.3) audioRef.current.currentTime = at;
+      mix(at);
       if (at >= total) {
         playingRef.current = false;
         setPlaying(false);
         videoRef.current?.pause();
-        audioRef.current?.pause();
+        pauseAudio();
         return;
       }
       frame = requestAnimationFrame(tick);
@@ -308,7 +357,7 @@ function InstantCut({
     video.addEventListener("loadeddata", apply, { once: true });
     if (playingRef.current) {
       void video.play().catch(() => setPlaying(false));
-      void audioRef.current?.play().catch(() => undefined);
+      playAudio();
     }
     return () => video.removeEventListener("loadeddata", apply);
   }, [clip?.start, index, src]);
@@ -326,7 +375,7 @@ function InstantCut({
     }
     seekRef.current = brief ? 0 : left;
     playhead.current = at;
-    if (audioRef.current) audioRef.current.currentTime = at;
+    mix(at);
     const origin = clips[next]?.start ?? 0;
     if (next === index && videoRef.current) {
       videoRef.current.currentTime = origin + (brief ? 0 : left);
@@ -362,6 +411,9 @@ function InstantCut({
     const video = videoRef.current;
     if (!video || brief || !clip) return;
     const origin = clip.start || 0;
+    const at = spans.slice(0, index).reduce((sum, span) => sum + span, 0) + Math.max(0, video.currentTime - origin);
+    playhead.current = at;
+    mix(at);
     setOffset(Math.max(0, video.currentTime - origin));
     if (video.currentTime < clip.end - 0.02) return;
     if (index + 1 < clips.length) {
@@ -371,7 +423,7 @@ function InstantCut({
       return;
     }
     video.pause();
-    audioRef.current?.pause();
+    pauseAudio();
     setPlaying(false);
   }
 
@@ -380,7 +432,7 @@ function InstantCut({
     if (!video) return;
     if (playing) {
       video.pause();
-      audioRef.current?.pause();
+      pauseAudio();
       playingRef.current = false;
       setPlaying(false);
       return;
@@ -389,19 +441,25 @@ function InstantCut({
     if (index === clips.length - 1 && video.currentTime >= (clip?.end ?? spans[index]) - 0.05) place(0);
     setPlaying(true);
     void video.play().catch(() => setPlaying(false));
-    void audioRef.current?.play().catch(() => undefined);
+    playAudio();
   }
 
   if (!clip) return null;
+  const frame = frameSize(shape);
+  const tall = frame.height / frame.width;
+  const unit = (share: number) => `${share * tall * 100}cqw`;
+  const margins = styleGuide.margins;
+  const titleWindow = Math.min(3, Math.max(1, total - 0.5));
+  const fade = 0.4;
+  const titleOpacity = played < fade ? (playing ? played / fade : 1) : played > titleWindow ? 0 : played > titleWindow - fade ? (titleWindow - played) / fade : 1;
   return (
     <div style={{ width, maxWidth: "100%" }}>
-      <div className="relative">
+      <div className="relative overflow-hidden" style={{ containerType: "inline-size" }}>
         <video
           ref={videoRef}
           src={src}
           muted
           playsInline
-          autoPlay
           onTimeUpdate={onTime}
           className="w-full bg-black object-cover"
           style={{ aspectRatio: ratio }}
@@ -410,13 +468,39 @@ function InstantCut({
           <img
             src={logo}
             alt=""
-            className={`pointer-events-none absolute h-8 w-8 ${logoPlace === "top-right" ? "top-3 right-3" : logoPlace === "bottom-left" ? "bottom-3 left-3" : logoPlace === "bottom-right" ? "bottom-3 right-3" : "top-3 left-3"}`}
+            className="pointer-events-none absolute"
+            style={{
+              width: unit(0.07),
+              height: unit(0.07),
+              top: logoPlace.startsWith("top") ? unit(margins.top) : undefined,
+              bottom: logoPlace.startsWith("bottom") ? unit(margins.bottom) : undefined,
+              left: logoPlace.endsWith("left") ? `${margins.left * 100}cqw` : undefined,
+              right: logoPlace.endsWith("right") ? `${margins.right * 100}cqw` : undefined,
+            }}
           />
         ) : null}
         <p className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded bg-black/60 px-2 py-1 text-xs text-white">
           {clip.author?.trim() || `Clip ${index + 1}`} · {clock(played)} / {clock(total)}
         </p>
-        {wordmark ? <p className="pointer-events-none absolute bottom-3 left-3 text-sm text-white">{wordmark}</p> : null}
+        <div
+          className="pointer-events-none absolute"
+          style={{ left: `${margins.left * 100}cqw`, right: `${margins.right * 100}cqw`, bottom: unit(margins.bottom), opacity: Math.max(0, Math.min(1, titleOpacity)) }}
+        >
+          {wordmark ? <p style={{ margin: 0, color: accent, fontFamily: bodyFamily, fontSize: unit(0.028), letterSpacing: "0.04em" }}>{wordmark}</p> : null}
+          {title ? (
+            <p style={{ margin: "0.2em 0 0", color: titleColor, fontFamily: titleFamily, fontSize: unit(0.07), fontWeight: 500, lineHeight: 1.05, textShadow: "0 2px 16px rgba(0,0,0,0.35)" }}>
+              {title}
+            </p>
+          ) : null}
+        </div>
+        {subtitle ? (
+          <p
+            className="pointer-events-none absolute"
+            style={{ left: `${margins.left * 100}cqw`, right: `${margins.right * 100}cqw`, bottom: unit(0.04), margin: 0, color: titleColor, fontFamily: bodyFamily, fontSize: unit(0.026), lineHeight: 1.3, textShadow: "0 1px 10px rgba(0,0,0,0.45)" }}
+          >
+            {subtitle}
+          </p>
+        ) : null}
       </div>
       <div className="mt-2 flex items-center gap-2">
         <button type="button" className="rounded border border-zinc-300 px-3 py-1 text-sm" onClick={toggle}>
@@ -435,6 +519,7 @@ function InstantCut({
         <span className="text-xs text-zinc-500">{clock(played)} / {clock(total)}</span>
       </div>
       {music ? <audio ref={audioRef} src={music} /> : null}
+      {voice ? <audio ref={voiceRef} src={voice} /> : null}
     </div>
   );
 }
